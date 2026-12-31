@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { Compass, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Compass, Minus, Mountain, Plus, RotateCcw } from 'lucide-react';
 import type { Country } from '../data/countries';
 import { createFacadePatternImageData } from '../utils/citySprites';
 import { CityLifeLayer } from './CityLifeLayer';
@@ -21,6 +21,13 @@ const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty'
 const FACADE_IMAGE_ID = 'terranoova-facade';
 const DEFAULT_CENTER: [number, number] = [108, 6];
 const DEFAULT_ZOOM = 2;
+
+const TERRAIN_SOURCE_ID = 'terranoova-terrain-dem';
+const HILLSHADE_LAYER_ID = 'terranoova-terrain-hillshade';
+const TERRAIN_PREF_KEY = 'terranoova_terrain_enabled_v1';
+const AWS_TERRARIUM_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const TERRAIN_MAX_EXAGGERATION = 1.3;
+const TERRAIN_CITY_EXAGGERATION = 1.0;
 
 const HOUSE_YARD_SOURCE_ID = 'terranoova-player-house-yard-source';
 const HOUSE_YARD_LAYER_ID = 'terranoova-player-house-yard';
@@ -156,6 +163,135 @@ function findInsertBeforeForHouseExtrusion(map: maplibregl.Map): string | undefi
     return layers[roofIdx + 1].id;
   }
   return findFirstSymbolLayerId(map);
+}
+
+function loadTerrainPreference(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const saved = window.localStorage.getItem(TERRAIN_PREF_KEY);
+    if (saved === '0' || saved === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function saveTerrainPreference(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TERRAIN_PREF_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+function getTerrainExaggerationForZoom(zoom: number): number {
+  // Full 1.3 exaggeration across world/country/mountain zooms; gently flatten to 1.0 inside close city zoom
+  const startFlattenZoom = 13.5;
+  const endFlattenZoom = 16.5;
+  if (zoom <= startFlattenZoom) return TERRAIN_MAX_EXAGGERATION;
+  if (zoom >= endFlattenZoom) return TERRAIN_CITY_EXAGGERATION;
+  const t = (zoom - startFlattenZoom) / (endFlattenZoom - startFlattenZoom);
+  const smooth = t * t * (3 - 2 * t);
+  return TERRAIN_MAX_EXAGGERATION + (TERRAIN_CITY_EXAGGERATION - TERRAIN_MAX_EXAGGERATION) * smooth;
+}
+
+function findInsertBeforeForHillshade(map: maplibregl.Map): string | undefined {
+  const layers = map.getStyle().layers ?? [];
+  for (const layer of layers) {
+    const sourceLayer = 'source-layer' in layer ? String(layer['source-layer'] || '') : '';
+    if (
+      sourceLayer === 'water' ||
+      sourceLayer === 'waterway' ||
+      sourceLayer === 'transportation' ||
+      sourceLayer === 'transportation_name' ||
+      sourceLayer === 'building' ||
+      layer.id.startsWith('terranoova-road-') ||
+      layer.id.startsWith('terranoova-buildings-') ||
+      layer.id.startsWith('terranoova-player-house-') ||
+      layer.id.startsWith('terranoova-other-houses-') ||
+      layer.id.startsWith('terranoova-vehicles-') ||
+      layer.id.startsWith('terranoova-trees-') ||
+      layer.id.startsWith('terranoova-npcs-')
+    ) {
+      return layer.id;
+    }
+  }
+  return findLowestBuildingLayerId(map) ?? findFirstSymbolLayerId(map);
+}
+
+function ensureTerrainAndHillshade(
+  map: maplibregl.Map,
+  terrainEnabled: boolean,
+  hillshadeAllowed: boolean,
+): number | null {
+  if (!map.isStyleLoaded()) return null;
+
+  // 1. Add free AWS Terrarium raster-dem source (no API key)
+  if (!map.getSource(TERRAIN_SOURCE_ID)) {
+    try {
+      map.addSource(TERRAIN_SOURCE_ID, {
+        type: 'raster-dem',
+        tiles: [AWS_TERRARIUM_TILES],
+        encoding: 'terrarium',
+        tileSize: 256,
+        maxzoom: 15,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. Add subtle bright-theme hillshade above land, strictly below water/roads/buildings
+  const desiredVisibility = terrainEnabled && hillshadeAllowed ? 'visible' : 'none';
+  if (!map.getLayer(HILLSHADE_LAYER_ID)) {
+    try {
+      const beforeId = findInsertBeforeForHillshade(map);
+      map.addLayer(
+        {
+          id: HILLSHADE_LAYER_ID,
+          type: 'hillshade',
+          source: TERRAIN_SOURCE_ID,
+          layout: {
+            visibility: desiredVisibility,
+          },
+          paint: {
+            'hillshade-exaggeration': 0.28,
+            'hillshade-shadow-color': 'rgba(138, 108, 82, 0.36)',
+            'hillshade-highlight-color': 'rgba(255, 255, 255, 0.72)',
+            'hillshade-accent-color': 'rgba(182, 152, 122, 0.22)',
+            'hillshade-illumination-direction': 315,
+            'hillshade-illumination-anchor': 'viewport',
+          },
+        },
+        beforeId,
+      );
+    } catch {
+      // Continue enabling terrain even if hillshade fails on older GPUs
+    }
+  } else {
+    try {
+      map.setLayoutProperty(HILLSHADE_LAYER_ID, 'visibility', desiredVisibility);
+    } catch {
+      // ignore if style reloading
+    }
+  }
+
+  // 3. Apply or remove 3D terrain mesh with zoom-interpolated exaggeration
+  try {
+    if (terrainEnabled) {
+      const exag = Number(getTerrainExaggerationForZoom(map.getZoom()).toFixed(2));
+      map.setTerrain({
+        source: TERRAIN_SOURCE_ID,
+        exaggeration: exag,
+      });
+      return exag;
+    }
+    map.setTerrain(null);
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function findInsertBeforeForHouseGround(map: maplibregl.Map): string | undefined {
@@ -659,10 +795,16 @@ export function WorldMap({
   const [isLoading, setIsLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
   const [is3D, setIs3D] = useState(false);
+  const [terrainEnabled, setTerrainEnabled] = useState<boolean>(() => loadTerrainPreference());
   const [zoomLevel, setZoomLevel] = useState(DEFAULT_ZOOM);
   const [bearing, setBearing] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
+
+  const terrainEnabledRef = useRef(terrainEnabled);
+  terrainEnabledRef.current = terrainEnabled;
+  const hillshadeDisabledForPerfRef = useRef(false);
+  const lastTerrainExagRef = useRef<number | null>(null);
 
   // Initialize MapLibre GL JS map
   useEffect(() => {
@@ -704,12 +846,22 @@ export function WorldMap({
 
     map.on('load', () => {
       ensure3DBuildingsLayer(map);
+      lastTerrainExagRef.current = ensureTerrainAndHillshade(
+        map,
+        terrainEnabledRef.current,
+        !hillshadeDisabledForPerfRef.current,
+      );
       setIsLoading(false);
       setMapError(null);
     });
 
     map.on('style.load', () => {
       ensure3DBuildingsLayer(map);
+      lastTerrainExagRef.current = ensureTerrainAndHillshade(
+        map,
+        terrainEnabledRef.current,
+        !hillshadeDisabledForPerfRef.current,
+      );
     });
 
     map.on('error', (event: maplibregl.ErrorEvent) => {
@@ -727,6 +879,22 @@ export function WorldMap({
         const el = markerRef.current.getElement();
         el.style.opacity = z <= 10 ? '1' : '0';
         el.style.visibility = z <= 10 ? 'visible' : 'hidden';
+      }
+
+      // Gently flatten 3D terrain from 1.3 down to 1.0 in close city zoom so houses & roads stay neat
+      if (terrainEnabledRef.current && map.isStyleLoaded() && map.getSource(TERRAIN_SOURCE_ID)) {
+        const nextExag = Number(getTerrainExaggerationForZoom(z).toFixed(2));
+        if (
+          lastTerrainExagRef.current === null ||
+          Math.abs(nextExag - lastTerrainExagRef.current) >= 0.02
+        ) {
+          try {
+            map.setTerrain({ source: TERRAIN_SOURCE_ID, exaggeration: nextExag });
+            lastTerrainExagRef.current = nextExag;
+          } catch {
+            // ignore if style mid-reload
+          }
+        }
       }
 
       // Smoothly tilt up toward 60° between zoom 18 and 20 unless user explicitly forced 2D
@@ -1863,6 +2031,109 @@ export function WorldMap({
     };
   }, [mapInstance, house, houseScene, otherHouseScenes, ktpUsername]);
 
+  // Sync terrain & hillshade whenever player toggles "3D Tanah"
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+    if (!map.isStyleLoaded()) return;
+    lastTerrainExagRef.current = ensureTerrainAndHillshade(
+      map,
+      terrainEnabled,
+      !hillshadeDisabledForPerfRef.current,
+    );
+  }, [mapInstance, terrainEnabled]);
+
+  // Mobile FPS guard: if rolling FPS drops low while panning/zooming, disable hillshade FIRST (keep terrain ON)
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map || !terrainEnabled) return;
+
+    let rafId: number | null = null;
+    let frameCount = 0;
+    let windowStart = 0;
+    let lastTick = 0;
+    let lowFpsStreak = 0;
+
+    const stopMonitor = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      frameCount = 0;
+      windowStart = 0;
+      lastTick = 0;
+    };
+
+    const tick = (now: number) => {
+      if (hillshadeDisabledForPerfRef.current || !terrainEnabledRef.current) {
+        stopMonitor();
+        return;
+      }
+      if (windowStart === 0) {
+        windowStart = now;
+        lastTick = now;
+      } else {
+        const dt = now - lastTick;
+        lastTick = now;
+        // Skip paused/background tab spikes
+        if (dt > 0 && dt < 250) {
+          frameCount++;
+        } else {
+          windowStart = now;
+          frameCount = 0;
+        }
+      }
+
+      const elapsed = now - windowStart;
+      if (elapsed >= 1800 && frameCount >= 12) {
+        const avgFps = (frameCount * 1000) / elapsed;
+        if (avgFps < 26) {
+          lowFpsStreak++;
+          if (lowFpsStreak >= 2) {
+            hillshadeDisabledForPerfRef.current = true;
+            if (map.getLayer(HILLSHADE_LAYER_ID)) {
+              try {
+                map.setLayoutProperty(HILLSHADE_LAYER_ID, 'visibility', 'none');
+              } catch {
+                // ignore
+              }
+            }
+            stopMonitor();
+            return;
+          }
+        } else {
+          lowFpsStreak = 0;
+        }
+        windowStart = now;
+        frameCount = 0;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const onMoveStart = () => {
+      if (hillshadeDisabledForPerfRef.current || !terrainEnabledRef.current) return;
+      if (rafId === null) {
+        frameCount = 0;
+        windowStart = 0;
+        lastTick = 0;
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onMoveEnd = () => {
+      stopMonitor();
+    };
+
+    map.on('movestart', onMoveStart);
+    map.on('moveend', onMoveEnd);
+    return () => {
+      stopMonitor();
+      map.off('movestart', onMoveStart);
+      map.off('moveend', onMoveEnd);
+    };
+  }, [mapInstance, terrainEnabled]);
+
   const handleZoomIn = useCallback(() => {
     mapRef.current?.zoomIn({ duration: 280 });
   }, []);
@@ -1886,6 +2157,17 @@ export function WorldMap({
         duration: 600,
       });
     }
+  }, []);
+
+  const handleToggleTerrain = useCallback(() => {
+    setTerrainEnabled((prev) => {
+      const next = !prev;
+      saveTerrainPreference(next);
+      if (next) {
+        hillshadeDisabledForPerfRef.current = false;
+      }
+      return next;
+    });
   }, []);
 
   const handleResetNorth = useCallback(() => {
@@ -1942,6 +2224,26 @@ export function WorldMap({
           }`}
         >
           {is3D ? '2D' : '3D'}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleTerrain}
+          aria-pressed={terrainEnabled}
+          aria-label={terrainEnabled ? 'Matikan terrain 3D tanah' : 'Nyalakan terrain 3D tanah'}
+          title="3D Tanah"
+          className={`w-10 py-1.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 text-[8.5px] leading-none font-extrabold tracking-tight shadow-[0_6px_22px_rgba(15,23,42,0.12)] border transition-colors cursor-pointer ${
+            terrainEnabled
+              ? 'bg-amber-50/96 text-amber-900 border-amber-300'
+              : 'bg-white/92 text-slate-500 border-white/80 hover:bg-slate-50 hover:text-slate-700'
+          }`}
+        >
+          <Mountain
+            className={`w-3.5 h-3.5 ${terrainEnabled ? 'text-amber-700' : 'text-slate-400'}`}
+            strokeWidth={2.2}
+          />
+          <span>3D</span>
+          <span>Tanah</span>
         </button>
 
         {Math.abs(bearing) > 2 && (
