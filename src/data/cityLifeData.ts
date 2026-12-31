@@ -295,3 +295,27 @@ export function isLeftHandTraffic(countryCode?: string | null): boolean {
   if (!countryCode) return false;
   return LEFT_HAND_TRAFFIC_COUNTRIES.has(countryCode.toUpperCase());
 }
+
+/**
+ * Natural casual Indonesian chat phrases displayed inside NPC speech bubbles (no English).
+ */
+export const INDONESIAN_NPC_PHRASES: string[] = [
+  'Hati-hati nyebrang ya, mobil lagi ramai',
+  'Wangi roti dari toko sebelah enak banget',
+  'Cuaca siang ini cerah banget buat jalan-jalan',
+  'Kopi susu di sudut jalan itu mantap banget!',
+  'Bus ke pusat kota lewat sini nggak ya?',
+  'Yuk mampir makan siang dekat taman',
+  'Jalan utama agak macet jam segini',
+  'Sore nanti kayaknya bakal gerimis sebentar',
+  'Enak banget ya suasana pagi di sini',
+  'Pasar malam buka nanti malam nggak ya?',
+  'Ngopi dulu sebentar ah, haus banget',
+  'Anginnya adem banget di bawah pohon ini',
+  'Toko kue baru di seberang udah buka nih!',
+  'Ramai banget ya orang lalu-lalang hari ini',
+  'Wah, langitnya biru bersih banget siang ini',
+  'Jangan lupa minum air ya, panas banget nih',
+  'Abis ini mau mampir ke minimarket dulu ah',
+  'Seru juga ya jalan kaki sore-sore gini',
+];

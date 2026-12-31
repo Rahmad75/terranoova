@@ -278,65 +278,254 @@ export function createAllVehicleSprites(): VehicleSpriteData[] {
   return sprites;
 }
 
+export interface TreeSpriteData {
+  id: string;
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+export interface NpcSpriteData {
+  id: string;
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+const NPC_OUTFITS: Array<{
+  shirt: string;
+  pants: string;
+  hair: string;
+  skin: string;
+  accent?: string;
+  hat?: string;
+}> = [
+  { shirt: '#0d9488', pants: '#334155', hair: '#3b2416', skin: '#f9d5b8', accent: '#5eead4' },
+  { shirt: '#f43f5e', pants: '#1e293b', hair: '#1e1b24', skin: '#f4c7a1', hat: '#fbbf24' },
+  { shirt: '#2563eb', pants: '#1e3a5f', hair: '#5a3921', skin: '#f8d2b0', accent: '#93c5fd' },
+  { shirt: '#f59e0b', pants: '#3f3f46', hair: '#271a12', skin: '#e8b991', accent: '#fef3c7' },
+  { shirt: '#7c3aed', pants: '#1e293b', hair: '#3f2214', skin: '#f6d0b1', hat: '#ec4899' },
+  { shirt: '#10b981', pants: '#334155', hair: '#1f2937', skin: '#f2c49e', accent: '#a7f3d0' },
+];
+
 /**
- * Pre-renders lightweight bottom-anchored 3D-styled tree sprites onto offscreen
- * canvases. Both sprites touch the exact bottom edge (y = height) so drawing at
- * (p.x - w/2, p.y - h) places the trunk base firmly on the ground coordinate.
+ * Generates crisp 2x-DPI chibi NPC sprites (64x92 -> 32x46 logical px at pixelRatio: 2).
+ * Feet & soft elliptical shadow sit right at the exact bottom edge (y = 89) so
+ * MapLibre `icon-anchor: "bottom"` pins every NPC firmly on the sidewalk.
+ */
+function createChibiNpcSpriteData(
+  id: string,
+  outfit: (typeof NPC_OUTFITS)[number],
+  frame: 0 | 1,
+): NpcSpriteData | null {
+  const w = 64;
+  const h = 92;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cx = w / 2;
+  const bob = frame === 1 ? -1.8 : 0;
+  const leftLegY = frame === 0 ? -1.5 : 1.5;
+  const rightLegY = frame === 0 ? 1.5 : -1.5;
+
+  // Ground elliptical drop shadow so feet read firmly grounded on sidewalk
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.30)';
+  ctx.beginPath();
+  ctx.ellipse(cx, 87, 15, 4.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Shoes
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.ellipse(cx - 7, 84.5 + leftLegY, 5.2, 3.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 7, 84.5 + rightLegY, 5.2, 3.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Legs / pants
+  ctx.fillStyle = outfit.pants;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.roundRect(cx - 11.5, 69 + bob + leftLegY * 0.6, 9, 15, 4);
+  ctx.roundRect(cx + 2.5, 69 + bob + rightLegY * 0.6, 9, 15, 4);
+  ctx.fill();
+  ctx.stroke();
+
+  // Arms swinging gently
+  ctx.fillStyle = outfit.shirt;
+  ctx.beginPath();
+  ctx.roundRect(cx - 21, 50 + bob + rightLegY * 0.8, 8.5, 16, 4.2);
+  ctx.roundRect(cx + 12.5, 50 + bob + leftLegY * 0.8, 8.5, 16, 4.2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Hands
+  ctx.fillStyle = outfit.skin;
+  ctx.beginPath();
+  ctx.arc(cx - 16.8, 66.5 + bob + rightLegY * 0.8, 3.4, 0, Math.PI * 2);
+  ctx.arc(cx + 16.8, 66.5 + bob + leftLegY * 0.8, 3.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Torso (bright cheerful chibi shirt with soft outline)
+  ctx.fillStyle = outfit.shirt;
+  ctx.beginPath();
+  ctx.roundRect(cx - 13.5, 47 + bob, 27, 25, 9);
+  ctx.fill();
+  ctx.stroke();
+
+  // Subtle shirt collar / stripe highlight
+  ctx.fillStyle = outfit.accent ?? 'rgba(255, 255, 255, 0.38)';
+  ctx.beginPath();
+  ctx.roundRect(cx - 6, 48.5 + bob, 12, 4.5, 2.2);
+  ctx.fill();
+
+  // Cute large chibi head
+  const headY = 30 + bob;
+  ctx.fillStyle = outfit.skin;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.30)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(cx, headY, 18.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Back/top hair cap
+  ctx.fillStyle = outfit.hair;
+  ctx.beginPath();
+  ctx.arc(cx, headY - 3, 19.2, Math.PI * 0.96, Math.PI * 2.04);
+  ctx.quadraticCurveTo(cx + 15, headY - 1, cx + 11, headY - 7);
+  ctx.quadraticCurveTo(cx, headY - 2, cx - 11, headY - 7);
+  ctx.quadraticCurveTo(cx - 15, headY - 1, cx - 19, headY - 2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Optional cute cap/hat on select characters
+  if (outfit.hat) {
+    ctx.fillStyle = outfit.hat;
+    ctx.beginPath();
+    ctx.arc(cx, headY - 8.5, 16.5, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(cx - 18, headY - 10, 36, 5.5, 2.8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+
+  // Expressive chibi eyes
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.ellipse(cx - 6.8, headY + 2.5, 2.4, 3.1, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 6.8, headY + 2.5, 2.4, 3.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny eye sparkle highlights
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(cx - 7.5, headY + 1.4, 0.9, 0, Math.PI * 2);
+  ctx.arc(cx + 6.1, headY + 1.4, 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Rosy cheeks
+  ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+  ctx.beginPath();
+  ctx.ellipse(cx - 11.5, headY + 6.8, 3.5, 2, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 11.5, headY + 6.8, 3.5, 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Cheerful tiny smile
+  ctx.strokeStyle = '#7c2d12';
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(cx, headY + 6.5, 3.6, 0.2 * Math.PI, 0.8 * Math.PI);
+  ctx.stroke();
+
+  const img = ctx.getImageData(0, 0, w, h);
+  return { id, width: w, height: h, data: new Uint8Array(img.data.buffer) };
+}
+
+export function createAllNpcSprites(): NpcSpriteData[] {
+  const sprites: NpcSpriteData[] = [];
+  NPC_OUTFITS.forEach((outfit, idx) => {
+    const a = createChibiNpcSpriteData(`terranoova-npc-${idx}-a`, outfit, 0);
+    const b = createChibiNpcSpriteData(`terranoova-npc-${idx}-b`, outfit, 1);
+    if (a) sprites.push(a);
+    if (b) sprites.push(b);
+  });
+  return sprites;
+}
+
+export const NPC_VARIANT_COUNT = NPC_OUTFITS.length;
+
+/**
+ * Pre-renders lightweight bottom-anchored tree sprites onto crisp offscreen
+ * canvases. Both sprites touch the exact bottom edge (y = height) so
+ * MapLibre `icon-anchor: "bottom"` places the trunk base firmly on the ground.
  */
 export function createTreeSprites(): TreeSprites {
-  // --- Broadleaf stacked green sphere tree (real height = 6m) ---
+  // --- Broadleaf stacked green sphere tree (96x120 -> 48x60 logical at pixelRatio: 2) ---
   const broadleaf = document.createElement('canvas');
-  broadleaf.width = 64;
-  broadleaf.height = 80;
+  broadleaf.width = 96;
+  broadleaf.height = 120;
   const bCtx = broadleaf.getContext('2d');
   if (bCtx) {
-    bCtx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+    bCtx.scale(1.5, 1.5);
+    // Soft ground shadow centered right under trunk base
+    bCtx.fillStyle = 'rgba(15, 23, 42, 0.24)';
     bCtx.beginPath();
-    bCtx.ellipse(32, 77.5, 11, 2.5, 0, 0, Math.PI * 2);
+    bCtx.ellipse(32, 77.5, 13, 3.2, 0, 0, Math.PI * 2);
     bCtx.fill();
 
+    // Trunk touching exact bottom
     bCtx.fillStyle = '#7c4d2b';
     bCtx.beginPath();
-    bCtx.roundRect(28.5, 42, 7, 38, [2, 2, 1, 1]);
+    bCtx.roundRect(28, 42, 8, 37, [2, 2, 1.5, 1.5]);
     bCtx.fill();
     bCtx.fillStyle = '#9b663d';
-    bCtx.fillRect(29.5, 44, 2.5, 34);
+    bCtx.fillRect(29.5, 44, 2.5, 33);
 
+    // Layered lush canopy
     bCtx.fillStyle = '#2d7a4a';
     bCtx.beginPath();
-    bCtx.arc(32, 38, 17, 0, Math.PI * 2);
+    bCtx.arc(32, 38, 17.5, 0, Math.PI * 2);
     bCtx.fill();
 
     bCtx.fillStyle = '#3f995b';
     bCtx.beginPath();
-    bCtx.arc(23, 30, 12, 0, Math.PI * 2);
-    bCtx.arc(41, 31, 11.5, 0, Math.PI * 2);
+    bCtx.arc(22.5, 30, 12.2, 0, Math.PI * 2);
+    bCtx.arc(41.5, 31, 11.8, 0, Math.PI * 2);
     bCtx.fill();
 
     bCtx.fillStyle = '#5bb86e';
     bCtx.beginPath();
-    bCtx.arc(32, 18, 13.5, 0, Math.PI * 2);
+    bCtx.arc(32, 18.5, 13.8, 0, Math.PI * 2);
     bCtx.fill();
 
     bCtx.fillStyle = '#84d48c';
     bCtx.beginPath();
-    bCtx.arc(28, 13, 6.5, 0, Math.PI * 2);
+    bCtx.arc(28, 13, 6.8, 0, Math.PI * 2);
     bCtx.fill();
   }
 
-  // --- Tropical Palm tree (real height = 8m, lat -23..23) ---
+  // --- Tropical Palm tree (96x132 -> 48x66 logical at pixelRatio: 2) ---
   const palm = document.createElement('canvas');
-  palm.width = 64;
-  palm.height = 88;
+  palm.width = 96;
+  palm.height = 132;
   const pCtx = palm.getContext('2d');
   if (pCtx) {
-    pCtx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+    pCtx.scale(1.5, 1.5);
+    pCtx.fillStyle = 'rgba(15, 23, 42, 0.22)';
     pCtx.beginPath();
-    pCtx.ellipse(32, 85.5, 9, 2.5, 0, 0, Math.PI * 2);
+    pCtx.ellipse(32, 85.5, 10.5, 3.0, 0, 0, Math.PI * 2);
     pCtx.fill();
 
     pCtx.strokeStyle = '#85532f';
-    pCtx.lineWidth = 5.5;
+    pCtx.lineWidth = 5.8;
     pCtx.lineCap = 'round';
     pCtx.beginPath();
     pCtx.moveTo(32, 86);
@@ -344,7 +533,7 @@ export function createTreeSprites(): TreeSprites {
     pCtx.stroke();
 
     pCtx.strokeStyle = '#a87045';
-    pCtx.lineWidth = 2;
+    pCtx.lineWidth = 2.2;
     pCtx.beginPath();
     pCtx.moveTo(31, 85);
     pCtx.quadraticCurveTo(26, 56, 32, 25);
@@ -368,7 +557,7 @@ export function createTreeSprites(): TreeSprites {
       const ctrlY = Math.min(crownY, endY) - 8;
 
       pCtx.strokeStyle = frond.color;
-      pCtx.lineWidth = 4.6;
+      pCtx.lineWidth = 4.8;
       pCtx.lineCap = 'round';
       pCtx.beginPath();
       pCtx.moveTo(crownX, crownY);
@@ -376,7 +565,7 @@ export function createTreeSprites(): TreeSprites {
       pCtx.stroke();
 
       pCtx.strokeStyle = '#73ca7b';
-      pCtx.lineWidth = 1.4;
+      pCtx.lineWidth = 1.5;
       pCtx.beginPath();
       pCtx.moveTo(crownX, crownY);
       pCtx.quadraticCurveTo(ctrlX, ctrlY - 1, (ctrlX + endX) / 2, (ctrlY + endY) / 2 - 2);
@@ -385,10 +574,36 @@ export function createTreeSprites(): TreeSprites {
 
     pCtx.fillStyle = '#6c4322';
     pCtx.beginPath();
-    pCtx.arc(31, 26, 2.2, 0, Math.PI * 2);
-    pCtx.arc(35.2, 26.5, 2, 0, Math.PI * 2);
+    pCtx.arc(31, 26, 2.3, 0, Math.PI * 2);
+    pCtx.arc(35.2, 26.5, 2.1, 0, Math.PI * 2);
     pCtx.fill();
   }
 
   return { broadleaf, palm };
+}
+
+export function createAllTreeSpriteData(): TreeSpriteData[] {
+  const { broadleaf, palm } = createTreeSprites();
+  const out: TreeSpriteData[] = [];
+  const bCtx = broadleaf.getContext('2d');
+  if (bCtx) {
+    const img = bCtx.getImageData(0, 0, broadleaf.width, broadleaf.height);
+    out.push({
+      id: 'terranoova-tree-broadleaf',
+      width: broadleaf.width,
+      height: broadleaf.height,
+      data: new Uint8Array(img.data.buffer),
+    });
+  }
+  const pCtx = palm.getContext('2d');
+  if (pCtx) {
+    const img = pCtx.getImageData(0, 0, palm.width, palm.height);
+    out.push({
+      id: 'terranoova-tree-palm',
+      width: palm.width,
+      height: palm.height,
+      data: new Uint8Array(img.data.buffer),
+    });
+  }
+  return out;
 }
