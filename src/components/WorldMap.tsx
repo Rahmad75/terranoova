@@ -2,8 +2,11 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { Compass, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { Country } from '../data/countries';
+import { createFacadePatternImageData } from '../utils/citySprites';
+import { CityLifeLayer } from './CityLifeLayer';
 
 const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const FACADE_IMAGE_ID = 'terranoova-facade';
 const DEFAULT_CENTER: [number, number] = [108, 6];
 const DEFAULT_ZOOM = 2;
 
@@ -31,9 +34,22 @@ function findFirstSymbolLayerId(map: maplibregl.Map): string | undefined {
   return undefined;
 }
 
+function ensureFacadePattern(map: maplibregl.Map): void {
+  if (map.hasImage(FACADE_IMAGE_ID)) return;
+  const img = createFacadePatternImageData();
+  if (!img) return;
+  try {
+    map.addImage(FACADE_IMAGE_ID, img, { pixelRatio: 1 });
+  } catch {
+    // Ignore if already registered during concurrent style reload
+  }
+}
+
 function ensure3DBuildingsLayer(map: maplibregl.Map): void {
   const style = map.getStyle();
   if (!style || !style.layers) return;
+
+  ensureFacadePattern(map);
 
   // Tune directional daylight so extruded 3D buildings catch crisp highlights & shadows
   try {
@@ -47,13 +63,28 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     // Ignore if style doesn't accept light config
   }
 
-  // Look for an existing building fill-extrusion layer in OpenFreeMap Liberty
+  // Locate the vector source used for buildings (typically 'openmaptiles')
   const existing3D = style.layers.find(
     (layer: maplibregl.LayerSpecification) =>
       layer.type === 'fill-extrusion' &&
+      !layer.id.startsWith('terranoova-buildings-') &&
       (('source-layer' in layer && layer['source-layer'] === 'building') ||
         layer.id.toLowerCase().includes('building')),
   );
+
+  const buildingFlatLayer = style.layers.find(
+    (layer: maplibregl.LayerSpecification) =>
+      'source-layer' in layer && layer['source-layer'] === 'building',
+  );
+
+  const sourceId =
+    (existing3D && 'source' in existing3D && typeof existing3D.source === 'string'
+      ? existing3D.source
+      : undefined) ||
+    (buildingFlatLayer && 'source' in buildingFlatLayer && typeof buildingFlatLayer.source === 'string'
+      ? buildingFlatLayer.source
+      : undefined) ||
+    (style.sources && 'openmaptiles' in style.sources ? 'openmaptiles' : undefined);
 
   const buildingHeight: maplibregl.ExpressionSpecification = [
     'coalesce',
@@ -105,53 +136,160 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     '#7fb5a8',
   ];
 
-  if (existing3D) {
+  // Solid color wall layer for zoom 14.5 .. 15.5
+  if (existing3D && existing3D.id !== 'terranoova-buildings-textured' && existing3D.id !== 'terranoova-buildings-roof') {
     try {
-      map.setLayerZoomRange(existing3D.id, 14.5, 24);
+      map.setLayerZoomRange(existing3D.id, 14.5, 15.5);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-color', colorExpr);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-height', heightExpr);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-base', baseExpr);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-opacity', 0.95);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-vertical-gradient', true);
     } catch {
-      // Fallback: leave style defaults intact if any expression is unsupported
+      // Leave defaults if style rejects a dynamic expression
     }
-    return;
+  } else if (sourceId && !map.getLayer('terranoova-buildings-solid')) {
+    const firstLabelId = findFirstSymbolLayerId(map);
+    try {
+      map.addLayer(
+        {
+          id: 'terranoova-buildings-solid',
+          type: 'fill-extrusion',
+          source: sourceId,
+          'source-layer': 'building',
+          minzoom: 14.5,
+          maxzoom: 15.5,
+          filter: ['!=', ['get', 'hide_3d'], true],
+          paint: {
+            'fill-extrusion-color': colorExpr,
+            'fill-extrusion-height': heightExpr,
+            'fill-extrusion-base': baseExpr,
+            'fill-extrusion-opacity': 0.95,
+            'fill-extrusion-vertical-gradient': true,
+          },
+        },
+        firstLabelId,
+      );
+    } catch {
+      // Ignore if layer cannot be added
+    }
   }
 
-  // Otherwise locate the vector source used for buildings (typically 'openmaptiles')
-  const buildingFlatLayer = style.layers.find(
-    (layer: maplibregl.LayerSpecification) =>
-      'source-layer' in layer && layer['source-layer'] === 'building',
-  );
-  const sourceId =
-    (buildingFlatLayer && 'source' in buildingFlatLayer && typeof buildingFlatLayer.source === 'string'
-      ? buildingFlatLayer.source
-      : undefined) ||
-    (style.sources && 'openmaptiles' in style.sources ? 'openmaptiles' : undefined);
-
-  if (!sourceId || map.getLayer('terranoova-buildings-3d')) return;
-
+  if (!sourceId) return;
   const firstLabelId = findFirstSymbolLayerId(map);
 
-  map.addLayer(
-    {
-      id: 'terranoova-buildings-3d',
-      type: 'fill-extrusion',
-      source: sourceId,
-      'source-layer': 'building',
-      minzoom: 14.5,
-      filter: ['!=', ['get', 'hide_3d'], true],
-      paint: {
-        'fill-extrusion-color': colorExpr,
-        'fill-extrusion-height': heightExpr,
-        'fill-extrusion-base': baseExpr,
-        'fill-extrusion-opacity': 0.95,
-        'fill-extrusion-vertical-gradient': true,
-      },
-    },
-    firstLabelId,
-  );
+  // Repeating cream & blue-slate window facade layer for zoom >= 15.5
+  if (!map.getLayer('terranoova-buildings-textured')) {
+    try {
+      map.addLayer(
+        {
+          id: 'terranoova-buildings-textured',
+          type: 'fill-extrusion',
+          source: sourceId,
+          'source-layer': 'building',
+          minzoom: 15.5,
+          filter: ['!=', ['get', 'hide_3d'], true],
+          paint: {
+            'fill-extrusion-pattern': FACADE_IMAGE_ID,
+            'fill-extrusion-height': buildingHeight,
+            'fill-extrusion-base': buildingMinHeight,
+            'fill-extrusion-opacity': 0.95,
+            'fill-extrusion-vertical-gradient': true,
+          },
+        },
+        firstLabelId,
+      );
+    } catch {
+      // Fallback: if fill-extrusion-pattern fails on an older GPU, keep solid colors
+      if (existing3D) {
+        try {
+          map.setLayerZoomRange(existing3D.id, 14.5, 24);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  // Separate deterministic roof cap layer on top of each building (tall buildings: abu/krem only)
+  if (!map.getLayer('terranoova-buildings-roof')) {
+    const roofHash: maplibregl.ExpressionSpecification = [
+      'abs',
+      [
+        'round',
+        [
+          '+',
+          ['to-number', ['id'], 0],
+          ['*', buildingHeight, 7],
+        ],
+      ],
+    ];
+
+    const roofColorExpr: maplibregl.ExpressionSpecification = [
+      'case',
+      ['>=', buildingHeight, 35],
+      [
+        'match',
+        ['%', roofHash, 2],
+        0,
+        '#94a3b8', // abu
+        '#e7d8c1', // krem
+      ],
+      [
+        'match',
+        ['%', roofHash, 4],
+        0,
+        '#8fbe8f', // hijau muda
+        1,
+        '#d47a52', // oranye bata
+        2,
+        '#94a3b8', // abu
+        '#e7d8c1', // krem
+      ],
+    ];
+
+    const roofBaseExpr: maplibregl.ExpressionSpecification = [
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      14.5,
+      0,
+      15.2,
+      buildingHeight,
+    ];
+
+    const roofTopExpr: maplibregl.ExpressionSpecification = [
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      14.5,
+      0.2,
+      15.2,
+      ['+', buildingHeight, 0.9],
+    ];
+
+    try {
+      map.addLayer(
+        {
+          id: 'terranoova-buildings-roof',
+          type: 'fill-extrusion',
+          source: sourceId,
+          'source-layer': 'building',
+          minzoom: 14.5,
+          filter: ['!=', ['get', 'hide_3d'], true],
+          paint: {
+            'fill-extrusion-color': roofColorExpr,
+            'fill-extrusion-base': roofBaseExpr,
+            'fill-extrusion-height': roofTopExpr,
+            'fill-extrusion-opacity': 0.96,
+          },
+        },
+        firstLabelId,
+      );
+    } catch {
+      // Ignore if style rejects roof layer
+    }
+  }
 }
 
 export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: WorldMapProps) {
@@ -166,6 +304,7 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
   const [zoomLevel, setZoomLevel] = useState(DEFAULT_ZOOM);
   const [bearing, setBearing] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
+  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
 
   // Initialize MapLibre GL JS map
   useEffect(() => {
@@ -198,6 +337,12 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
       }),
       'bottom-right',
     );
+
+    map.on('styleimagemissing', (e: { id: string }) => {
+      if (e.id === FACADE_IMAGE_ID) {
+        ensureFacadePattern(map);
+      }
+    });
 
     map.on('load', () => {
       ensure3DBuildingsLayer(map);
@@ -240,10 +385,12 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     });
 
     mapRef.current = map;
+    setMapInstance(map);
 
     return () => {
       markerRef.current?.remove();
       markerRef.current = null;
+      setMapInstance(null);
       map.remove();
       mapRef.current = null;
     };
@@ -362,6 +509,7 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
   return (
     <div className="relative w-full h-full bg-[#dceef8]">
       <div ref={containerRef} className="w-full h-full" />
+      <CityLifeLayer map={mapInstance} selectedCountry={selectedCountry} />
 
       {/* Right-side floating map controls */}
       <div className="fixed right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
