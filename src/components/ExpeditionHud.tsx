@@ -1,49 +1,67 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   Navigation,
   NavigationOff,
+  Package,
   Truck,
+  X,
 } from 'lucide-react';
 import {
   formatDurationShort,
+  formatSignedWalletAmount,
   getExpeditionProgressState,
   type ActiveExpedition,
 } from '../data/expedition';
 
 interface ExpeditionHudProps {
   trip: ActiveExpedition | null;
+  walletCurrency: string;
+  availableOrderCount: number;
   isFollowing: boolean;
+  onOpenOrderBoard: () => void;
   onToggleFollow: () => void;
-  onOpenSheet: () => void;
   onComplete: () => Promise<void>;
+  onOpenFullDetails: () => void;
 }
 
 export function ExpeditionHud({
   trip,
+  walletCurrency,
+  availableOrderCount,
   isFollowing,
+  onOpenOrderBoard,
   onToggleFollow,
-  onOpenSheet,
   onComplete,
+  onOpenFullDetails,
 }: ExpeditionHudProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [isExpanded, setIsExpanded] = useState(false);
   const [completing, setCompleting] = useState(false);
+  const [dismissedFinishKey, setDismissedFinishKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!trip) return;
+    if (!trip) {
+      setIsExpanded(false);
+      return;
+    }
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 500);
     return () => window.clearInterval(timer);
   }, [trip]);
 
-  if (!trip) return null;
-
-  const pos = getExpeditionProgressState(trip, nowMs);
-  const percent = Math.min(100, Math.max(0, Math.round(pos.progress * 100)));
+  const pos = trip ? getExpeditionProgressState(trip, nowMs) : null;
+  const percent = pos ? Math.min(100, Math.max(0, Math.round(pos.progress * 100))) : 0;
+  const finishKey = trip ? `${trip.orderId ?? trip.startedAt}-${trip.durationSec}` : null;
+  const showFinishedNotice = Boolean(
+    trip && pos?.isFinished && finishKey && dismissedFinishKey !== finishKey,
+  );
 
   const handleCompleteClick = async () => {
-    if (!pos.isFinished || completing) return;
+    if (!pos?.isFinished || completing) return;
     setCompleting(true);
     try {
       await onComplete();
@@ -53,81 +71,183 @@ export function ExpeditionHud({
   };
 
   return (
-    <div className="fixed left-3 right-3 bottom-[84px] z-20 flex justify-center pointer-events-none">
-      <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white/95 backdrop-blur-md border border-orange-200/90 shadow-[0_6px_22px_rgba(15,23,42,0.14)] px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
+    <>
+      {/* Map-side floating buttons (left side, opposite zoom/3D controls) */}
+      <div className="fixed left-3 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenOrderBoard}
+          aria-label={`Buka papan Order Ekspedisi (${availableOrderCount} tersedia)`}
+          className="relative w-11 h-11 rounded-2xl bg-white/95 hover:bg-orange-50 text-orange-700 border border-orange-200/90 shadow-[0_6px_20px_rgba(15,23,42,0.13)] flex flex-col items-center justify-center transition-colors cursor-pointer"
+        >
+          <Package className="w-4 h-4 shrink-0" strokeWidth={2.3} />
+          <span className="text-[9px] font-extrabold leading-none mt-0.5">Order</span>
+          {availableOrderCount > 0 && (
+            <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-black leading-none flex items-center justify-center border-2 border-white shadow-sm tabular-nums">
+              {availableOrderCount}
+            </span>
+          )}
+        </button>
+
+        {trip && (
           <button
             type="button"
-            onClick={onOpenSheet}
-            className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+            onClick={onToggleFollow}
+            title={isFollowing ? 'Lepas Kamera' : 'Ikuti Truk'}
+            aria-label={isFollowing ? 'Lepas Kamera dari truk' : 'Ikuti Truk'}
+            aria-pressed={isFollowing}
+            className={`w-10 h-10 rounded-full border shadow-[0_6px_20px_rgba(15,23,42,0.14)] flex items-center justify-center transition-colors cursor-pointer ${
+              isFollowing
+                ? 'bg-orange-600 text-white border-orange-500'
+                : 'bg-white/95 text-slate-700 border-white/90 hover:bg-orange-50 hover:text-orange-700'
+            }`}
           >
-            <div className="w-8 h-8 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
-              <Truck className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[12px] font-extrabold text-slate-900 truncate">
-                {trip.cargo} → {trip.toCity}
-              </p>
-              <p className="text-[10.5px] font-semibold text-slate-600 tabular-nums truncate">
-                {pos.isFinished
-                  ? 'Sudah tiba di tujuan!'
-                  : `Sisa ${pos.remainingKm.toFixed(1)} km · tiba ${formatDurationShort(pos.remainingMs / 1000)}`}
-              </p>
-            </div>
+            {isFollowing ? (
+              <NavigationOff className="w-4 h-4" strokeWidth={2.3} />
+            ) : (
+              <Navigation className="w-4 h-4" strokeWidth={2.3} />
+            )}
           </button>
+        )}
+      </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {pos.isFinished ? (
+      {/* Small dismissible notice when order has arrived */}
+      {showFinishedNotice && trip && (
+        <div className="fixed left-3 right-3 bottom-[152px] z-20 flex justify-center pointer-events-none">
+          <div className="pointer-events-auto max-w-sm w-full rounded-2xl bg-emerald-50/97 backdrop-blur-md border border-emerald-300 shadow-[0_6px_20px_rgba(16,185,129,0.2)] px-3 py-2 flex items-center justify-between gap-2 animate-fade-in">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[11.5px] font-extrabold text-emerald-950 truncate">
+                  Order selesai! Tiba di {trip.toCity}
+                </p>
+                <p className="text-[10.5px] font-semibold text-emerald-700 truncate tabular-nums">
+                  {trip.cargo} · {formatSignedWalletAmount(trip.net, walletCurrency)}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 disabled={completing}
                 onClick={handleCompleteClick}
-                className="h-8 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-sm cursor-pointer disabled:opacity-60"
+                className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-extrabold cursor-pointer disabled:opacity-60"
               >
-                {completing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                )}
-                Selesaikan Order
+                {completing ? '…' : 'Selesaikan'}
               </button>
-            ) : (
               <button
                 type="button"
-                onClick={onToggleFollow}
-                className={`h-8 px-2.5 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
-                  isFollowing
-                    ? 'bg-orange-600 text-white border-orange-600'
-                    : 'bg-orange-50 hover:bg-orange-100 text-orange-800 border-orange-200'
-                }`}
+                onClick={() => setDismissedFinishKey(finishKey)}
+                aria-label="Tutup pemberitahuan"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 cursor-pointer"
               >
-                {isFollowing ? (
-                  <>
-                    <NavigationOff className="w-3.5 h-3.5" />
-                    Lepas Kamera
-                  </>
-                ) : (
-                  <>
-                    <Navigation className="w-3.5 h-3.5" />
-                    Ikuti Truk
-                  </>
-                )}
+                <X className="w-3.5 h-3.5" />
               </button>
-            )}
+            </div>
           </div>
         </div>
+      )}
 
-        <div className="mt-2 h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
-          <div
-            className={`h-full rounded-full transition-all duration-300 ${
-              pos.isFinished
-                ? 'bg-emerald-500'
-                : 'bg-gradient-to-r from-orange-500 to-amber-400'
-            }`}
-            style={{ width: `${percent}%` }}
-          />
+      {/* Slim bottom trip bar (strictly max 64px when collapsed; tap to expand/collapse detail) */}
+      {trip && pos && (
+        <div className="fixed left-3 right-3 bottom-[84px] z-20 flex flex-col items-center pointer-events-none">
+          <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white/95 backdrop-blur-md border border-orange-200/90 shadow-[0_6px_22px_rgba(15,23,42,0.14)] overflow-hidden">
+            {/* Expanded detail drawer (toggled on bar tap) */}
+            {isExpanded && (
+              <div className="px-3 pt-2.5 pb-2 border-b border-slate-100 bg-orange-50/40 space-y-2 animate-fade-in">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-slate-600 truncate">
+                    {trip.fromCity} → {trip.toCity} ({trip.deliveryKm.toFixed(1)} km)
+                  </span>
+                  <span className="font-bold text-orange-800 tabular-nums shrink-0">
+                    {pos.isFinished ? 'Tiba' : `ETA ${formatDurationShort(pos.remainingMs / 1000)}`}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span
+                    className={`font-extrabold tabular-nums ${
+                      trip.net < 0 ? 'text-rose-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    Untung {formatSignedWalletAmount(trip.net, walletCurrency)}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {pos.isFinished && (
+                      <button
+                        type="button"
+                        disabled={completing}
+                        onClick={handleCompleteClick}
+                        className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        {completing ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3 h-3" />
+                        )}
+                        Selesaikan Order
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onOpenFullDetails}
+                      className="h-7 px-2.5 rounded-lg bg-white border border-orange-200 text-orange-800 hover:bg-orange-100/70 text-[10.5px] font-bold cursor-pointer"
+                    >
+                      Panel Ekspedisi
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Always-compact bar: strictly max-h-[64px] */}
+            <button
+              type="button"
+              onClick={() => setIsExpanded((prev) => !prev)}
+              aria-expanded={isExpanded}
+              aria-label={isExpanded ? 'Perkecil bilah perjalanan' : 'Perluas detail perjalanan'}
+              className="w-full h-[58px] max-h-[64px] px-3 flex flex-col justify-center gap-1.5 text-left hover:bg-slate-50/60 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0">
+                    <Truck className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0 flex items-baseline gap-1.5">
+                    <span className="text-[12px] font-extrabold text-slate-900 truncate">
+                      {trip.cargo}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 truncate">
+                      → {trip.toCity}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[11px] font-extrabold text-orange-700 tabular-nums">
+                    {pos.isFinished ? 'Tiba' : `${pos.remainingKm.toFixed(1)} km`}
+                  </span>
+                  {isExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </div>
+              </div>
+
+              <div className="w-full h-1.5 rounded-full bg-slate-200/85 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    pos.isFinished
+                      ? 'bg-emerald-500'
+                      : 'bg-gradient-to-r from-orange-500 to-amber-400'
+                  }`}
+                  style={{ width: `${percent}%` }}
+                />
+              </div>
+            </button>
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+    </>
   );
 }

@@ -61,7 +61,7 @@ function getTakenOrdersKey(uid: string | null, boardWindow: number): string {
   return `terranoova_exp_taken_${uid || 'anon'}_${boardWindow}`;
 }
 
-function readTakenOrderIds(uid: string | null, boardWindow: number): string[] {
+export function getTakenOrderIds(uid: string | null, boardWindow: number): string[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(getTakenOrdersKey(uid, boardWindow));
@@ -73,8 +73,8 @@ function readTakenOrderIds(uid: string | null, boardWindow: number): string[] {
   }
 }
 
-function markOrderIdTaken(uid: string | null, boardWindow: number, orderId: string): string[] {
-  const existing = readTakenOrderIds(uid, boardWindow);
+export function markOrderIdTaken(uid: string | null, boardWindow: number, orderId: string): string[] {
+  const existing = getTakenOrderIds(uid, boardWindow);
   if (existing.includes(orderId)) return existing;
   const next = [...existing, orderId];
   if (typeof window !== 'undefined') {
@@ -114,6 +114,9 @@ export function ExpeditionSheet({
   const [isCancelling, setIsCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [takenOrderIds, setTakenOrderIds] = useState<string[]>([]);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartYRef = useRef<number | null>(null);
   const actionLockRef = useRef(false);
 
   const boardWindow = getBoardWindowIndex(nowMs);
@@ -121,6 +124,9 @@ export function ExpeditionSheet({
   useEffect(() => {
     if (!isOpen) {
       setConfirmCancel(false);
+      setDragOffsetY(0);
+      setIsDragging(false);
+      dragStartYRef.current = null;
       return;
     }
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -139,8 +145,34 @@ export function ExpeditionSheet({
 
   useEffect(() => {
     if (!isOpen) return;
-    setTakenOrderIds(readTakenOrderIds(uid, boardWindow));
+    setTakenOrderIds(getTakenOrderIds(uid, boardWindow));
   }, [isOpen, uid, boardWindow]);
+
+  const handleDragStart = (clientY: number) => {
+    dragStartYRef.current = clientY;
+    setIsDragging(true);
+  };
+
+  const handleDragMove = (clientY: number) => {
+    if (dragStartYRef.current === null) return;
+    const delta = clientY - dragStartYRef.current;
+    if (delta > 0) {
+      setDragOffsetY(delta);
+    } else {
+      setDragOffsetY(0);
+    }
+  };
+
+  const handleDragEnd = () => {
+    if (dragStartYRef.current === null) return;
+    const shouldClose = dragOffsetY > 72;
+    dragStartYRef.current = null;
+    setIsDragging(false);
+    setDragOffsetY(0);
+    if (shouldClose) {
+      onClose();
+    }
+  };
 
   const effectiveCurrency = (walletCurrency || 'USD').toUpperCase();
   const level = getExpeditionLevelFromOrders(totalOrders);
@@ -235,35 +267,56 @@ export function ExpeditionSheet({
         onClick={onClose}
       />
 
-      <div className="relative w-full max-w-lg max-h-[88dvh] md:mb-4 bg-white rounded-t-3xl md:rounded-3xl shadow-[0_-10px_40px_rgba(15,23,42,0.16)] flex flex-col overflow-hidden animate-sheet-up">
-        <div className="flex justify-center pt-2.5 pb-1 shrink-0">
-          <div className="w-10 h-1 rounded-full bg-slate-200" />
-        </div>
-
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 pt-1 pb-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-orange-500 to-red-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-              <Truck className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-[18px] font-extrabold tracking-tight text-slate-900 truncate">
-                Ekspedisi
-              </h2>
-              <p className="text-[11.5px] font-semibold text-slate-500 truncate">
-                Logistik peta asli · Lv.{level} {titleLabel}
-              </p>
-            </div>
+      <div
+        className={`relative w-full max-w-lg max-h-[70dvh] md:mb-4 bg-white rounded-t-3xl md:rounded-3xl shadow-[0_-10px_40px_rgba(15,23,42,0.16)] flex flex-col overflow-hidden ${
+          isDragging ? '' : 'transition-transform duration-200 animate-sheet-up'
+        }`}
+        style={dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined}
+      >
+        {/* Drag handle & Header (swipe down to close) */}
+        <div
+          className="shrink-0 touch-none select-none cursor-grab active:cursor-grabbing"
+          onTouchStart={(e) => handleDragStart(e.touches[0].clientY)}
+          onTouchMove={(e) => handleDragMove(e.touches[0].clientY)}
+          onTouchEnd={handleDragEnd}
+          onTouchCancel={handleDragEnd}
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            handleDragStart(e.clientY);
+          }}
+          onPointerMove={(e) => handleDragMove(e.clientY)}
+          onPointerUp={handleDragEnd}
+          onPointerCancel={handleDragEnd}
+        >
+          <div className="flex justify-center pt-2.5 pb-1">
+            <div className="w-11 h-1.5 rounded-full bg-slate-300" />
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup halaman ekspedisi"
-            className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center justify-between gap-3 px-4 pt-1 pb-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-orange-500 to-red-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <Truck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-[17px] font-extrabold tracking-tight text-slate-900 truncate">
+                  Ekspedisi
+                </h2>
+                <p className="text-[11px] font-semibold text-slate-500 truncate">
+                  Logistik peta asli · Lv.{level} {titleLabel}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup papan order ekspedisi"
+              className="h-9 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[12px] font-bold inline-flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              <span>Tutup</span>
+            </button>
+          </div>
         </div>
 
         {!ktp ? (

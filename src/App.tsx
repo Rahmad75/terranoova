@@ -12,7 +12,11 @@ import {
 import { ChatDrawer } from './components/ChatDrawer';
 import { CountryInfoPanel } from './components/CountryInfoPanel';
 import { ExpeditionHud } from './components/ExpeditionHud';
-import { ExpeditionSheet } from './components/ExpeditionSheet';
+import {
+  ExpeditionSheet,
+  getTakenOrderIds,
+  markOrderIdTaken,
+} from './components/ExpeditionSheet';
 import { GajikuSheet } from './components/GajikuSheet';
 import { GelarSheet } from './components/GelarSheet';
 import { HouseMarkerPopup } from './components/HouseMapLinks';
@@ -72,8 +76,10 @@ import {
   type StatusActionId,
 } from './data/status';
 import {
+  EXPEDITION_ORDER_BOARD_COUNT,
   EXPEDITION_VEHICLES,
   formatSignedWalletAmount,
+  getBoardWindowIndex,
   getExpeditionLevelFromOrders,
   resolveExpeditionRoute,
   type ActiveExpedition,
@@ -187,6 +193,9 @@ export default function App() {
   const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
   const [activeExpedition, setActiveExpedition] = useState<ActiveExpedition | null>(null);
   const [isFollowingTruck, setIsFollowingTruck] = useState(false);
+  const [expeditionBoardWindow, setExpeditionBoardWindow] = useState<number>(() =>
+    getBoardWindowIndex(Date.now()),
+  );
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -1479,6 +1488,8 @@ export default function App() {
           }
           return false;
         }
+        markOrderIdTaken(authUser.uid, order.boardWindow, order.orderId);
+        setExpeditionBoardWindow(getBoardWindowIndex(Date.now()));
         setActiveExpedition(res.trip);
         setIsExpeditionOpen(false);
         setIsFollowingTruck(true);
@@ -1599,6 +1610,25 @@ export default function App() {
   const effectiveWalletCurrency = ktp
     ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode))
     : 'USD';
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const next = getBoardWindowIndex(Date.now());
+      setExpeditionBoardWindow((prev) => (prev === next ? prev : next));
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const availableExpeditionOrderCount = useMemo(() => {
+    if (!ktp || !house) return 0;
+    const prefix = `exp-${ktp.countryCode.toUpperCase()}-${expeditionBoardWindow}-`;
+    const takenCount = getTakenOrderIds(authUser?.uid ?? null, expeditionBoardWindow).filter(
+      (id) => id.startsWith(prefix),
+    ).length;
+    return Math.max(0, EXPEDITION_ORDER_BOARD_COUNT - takenCount);
+    // Recompute when active trip or sheet state changes so the badge stays in sync.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ktp, house, authUser?.uid, expeditionBoardWindow, activeExpedition, isExpeditionOpen]);
 
   const moodInfo = useMemo(() => getMoodInfo(playerStatus), [playerStatus]);
   const jobPlayerStatus = useMemo(
@@ -1886,7 +1916,7 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      {/* Compact bottom trip HUD when an Ekspedisi order is active */}
+      {/* Map-side Order button + round follow toggle + slim bottom trip bar */}
       {!isWorldSheetOpen &&
         !isProfileOpen &&
         !isJobsOpen &&
@@ -1899,10 +1929,13 @@ export default function App() {
         !isOnboardingOpen && (
           <ExpeditionHud
             trip={activeExpedition}
+            walletCurrency={effectiveWalletCurrency}
+            availableOrderCount={availableExpeditionOrderCount}
             isFollowing={isFollowingTruck}
+            onOpenOrderBoard={handleOpenExpedition}
             onToggleFollow={() => setIsFollowingTruck((prev) => !prev)}
-            onOpenSheet={handleOpenExpedition}
             onComplete={handleCompleteExpedition}
+            onOpenFullDetails={handleOpenExpedition}
           />
         )}
 
