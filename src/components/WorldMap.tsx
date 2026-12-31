@@ -297,6 +297,7 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const isFirstResetRef = useRef(true);
+  const forced2DRef = useRef(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -319,8 +320,8 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
       style: OPENFREEMAP_LIBERTY_STYLE,
       center: DEFAULT_CENTER,
       zoom: window.innerWidth >= 768 ? 2.1 : DEFAULT_ZOOM,
-      minZoom: 2,
-      maxZoom: 18,
+      minZoom: 1.5,
+      maxZoom: 20,
       pitch: 0,
       maxPitch: 68,
       bearing: 0,
@@ -370,6 +371,16 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
         el.style.opacity = z <= 10 ? '1' : '0';
         el.style.visibility = z <= 10 ? 'visible' : 'hidden';
       }
+
+      // Smoothly tilt up toward 60° between zoom 18 and 20 unless user explicitly forced 2D
+      if (!forced2DRef.current && z >= 18) {
+        const t = Math.min(1, Math.max(0, (z - 18) / 2));
+        const currentPitch = map.getPitch();
+        const targetPitch = Math.max(currentPitch, 50 + t * 10);
+        if (Math.abs(targetPitch - currentPitch) > 0.25) {
+          map.setPitch(Math.min(60, targetPitch));
+        }
+      }
     });
 
     map.on('pitch', () => {
@@ -411,9 +422,10 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
       ? [selectedCountry.capitalInfo.latlng[1], selectedCountry.capitalInfo.latlng[0]]
       : selectedCountry.center;
 
+    forced2DRef.current = false;
     map.flyTo({
       center: targetCenter,
-      zoom: 13,
+      zoom: 13.5,
       pitch: 50,
       bearing: -20,
       duration: 3500,
@@ -487,10 +499,14 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     const map = mapRef.current;
     if (!map) return;
     if (map.getPitch() >= 18) {
+      forced2DRef.current = true;
       map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
     } else {
+      forced2DRef.current = false;
+      const z = map.getZoom();
+      const targetPitch = z >= 18 ? Math.min(60, 50 + ((z - 18) / 2) * 10) : 50;
       map.easeTo({
-        pitch: 50,
+        pitch: targetPitch,
         duration: 600,
       });
     }

@@ -17,6 +17,8 @@ const MAX_VEHICLES = 10; // 8 cars + 2 motorcycles
 
 // Real-world dimensions in METERS
 const NPC_HEIGHT_M = 1.7;
+const NPC_VISUAL_SCALE = 1.4; // 1.4x visual readability boost at close zoom (still smaller than houses)
+const VEHICLE_LANE_OFFSET_M = 1.8; // Strict 1.8m perpendicular lane offset in world meters
 const TREE_BROADLEAF_HEIGHT_M = 6.0;
 const TREE_PALM_HEIGHT_M = 8.0;
 const CAR_LENGTH_M = 4.2;
@@ -100,7 +102,10 @@ interface VehicleEntity {
   speed: number;
   isMoto: boolean;
   color: string;
+  alpha: number;
+  fadeState: 'in' | 'active' | 'out';
   stuckTime: number;
+  hasHeading: boolean;
   lng: number;
   lat: number;
   nextLng: number;
@@ -459,32 +464,39 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       currentIdx: number,
       endCoord: LngLat,
       allowedIndices: number[],
+      thresholdMeters = 18,
     ): { roadIdx: number; dir: 1 | -1 } | null => {
-      const threshold = 24; // meters
-      const options: { roadIdx: number; dir: 1 | -1 }[] = [];
+      const options: { roadIdx: number; dir: 1 | -1; d: number }[] = [];
       for (let i = 0; i < allowedIndices.length; i++) {
         const idx = allowedIndices[i];
         if (idx === currentIdx) continue;
         const seg = roads[idx];
-        if (distMeters(endCoord, seg.coords[0]) < threshold) {
-          options.push({ roadIdx: idx, dir: 1 });
-        } else if (distMeters(endCoord, seg.coords[seg.coords.length - 1]) < threshold) {
-          options.push({ roadIdx: idx, dir: -1 });
+        const dStart = distMeters(endCoord, seg.coords[0]);
+        if (dStart < thresholdMeters) {
+          options.push({ roadIdx: idx, dir: 1, d: dStart });
+        } else {
+          const dEnd = distMeters(endCoord, seg.coords[seg.coords.length - 1]);
+          if (dEnd < thresholdMeters) {
+            options.push({ roadIdx: idx, dir: -1, d: dEnd });
+          }
         }
       }
       if (options.length === 0) return null;
-      return options[Math.floor(Math.random() * options.length)];
+      options.sort((a, b) => a.d - b.d);
+      const bestChoices = options.slice(0, Math.min(2, options.length));
+      const picked = bestChoices[Math.floor(Math.random() * bestChoices.length)];
+      return { roadIdx: picked.roadIdx, dir: picked.dir };
     };
 
     const buildRoadSegments = (rawFeatures: maplibregl.MapGeoJSONFeature[]) => {
       const parsed: RoadSegment[] = [];
       const seenKeys = new Set<string>();
-      const majorClasses = new Set([
-        'motorway',
-        'trunk',
+      // Strictly allowed vehicle road classes (no footway, path, pedestrian, service, track)
+      const vehicleClasses = new Set([
         'primary',
         'secondary',
         'tertiary',
+        'residential',
       ]);
       const walkClasses = new Set([
         'minor',
@@ -504,16 +516,16 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       const majorIds: number[] = [];
       const walkIds: number[] = [];
 
-      for (let f = 0; f < rawFeatures.length && parsed.length < 320; f++) {
+      for (let f = 0; f < rawFeatures.length && parsed.length < 360; f++) {
         const feat = rawFeatures[f];
         if (!feat.geometry) continue;
         const props = (feat.properties || {}) as Record<string, unknown>;
         const cls = String(props.class || '');
         if (cls === 'rail' || cls === 'transit' || cls === 'ferry') continue;
 
-        const isMajor = majorClasses.has(cls);
+        const isVehicleRoad = vehicleClasses.has(cls);
         const isWalk = walkClasses.has(cls);
-        if (!isMajor && !isWalk) continue;
+        if (!isVehicleRoad && !isWalk) continue;
 
         const roadHalfWidthM = getRoadHalfWidthMeters(cls);
         const lines: number[][][] =
@@ -524,16 +536,17 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
               : [];
 
         for (const rawLine of lines) {
-          if (rawLine.length < 2 || parsed.length >= 320) continue;
+          if (rawLine.length < 2 || parsed.length >= 360) continue;
           const coords: LngLat[] = [];
           const cumDist: number[] = [0];
           let totalDist = 0;
 
+          // Keep dense curve vertices (only drop near-zero duplicate vertices < 0.2m)
           for (let i = 0; i < rawLine.length; i++) {
             const pt: LngLat = [rawLine[i][0], rawLine[i][1]];
             if (coords.length > 0) {
               const d = distMeters(coords[coords.length - 1], pt);
-              if (d < 1.5) continue;
+              if (d < 0.2) continue;
               totalDist += d;
               cumDist.push(totalDist);
             }
@@ -544,7 +557,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
 
           const start = coords[0];
           const end = coords[coords.length - 1];
-          const dedupKey = `${start[0].toFixed(4)},${start[1].toFixed(4)}|${end[0].toFixed(4)},${end[1].toFixed(4)}`;
+          const dedupKey = `${start[0].toFixed(5)},${start[1].toFixed(5)}|${end[0].toFixed(5)},${end[1].toFixed(5)}|${coords.length}`;
           if (seenKeys.has(dedupKey)) continue;
           seenKeys.add(dedupKey);
 
@@ -556,25 +569,16 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
             coords,
             cumDist,
             totalDist,
-            isMajor,
+            isMajor: isVehicleRoad,
             roadHalfWidthM,
             midCoord,
             onScreen,
           });
-          if (isMajor && totalDist >= 22) majorIds.push(idx);
+          if (isVehicleRoad && totalDist >= 22) majorIds.push(idx);
           if (isWalk && totalDist >= 16) walkIds.push(idx);
         }
       }
 
-      // If viewport lacks arterial roads (e.g. dense neighborhood), allow driving on residential streets
-      if (majorIds.length < 6) {
-        for (const idx of walkIds) {
-          if (roadsIsDriveableFallback(idx, majorIds, parsed)) {
-            majorIds.push(idx);
-          }
-          if (majorIds.length >= 24) break;
-        }
-      }
       if (walkIds.length === 0 && majorIds.length > 0) {
         walkIds.push(...majorIds.slice(0, 40));
       }
@@ -583,12 +587,6 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       majorRoadIndices = majorIds;
       walkRoadIndices = walkIds;
     };
-
-    const roadsIsDriveableFallback = (
-      idx: number,
-      majorIds: number[],
-      parsed: RoadSegment[],
-    ) => !majorIds.includes(idx) && parsed[idx].totalDist >= 24 && parsed[idx].roadHalfWidthM >= 2.0;
 
     const spawnEntities = () => {
       const countryCode = countryRef.current?.code;
@@ -628,9 +626,10 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       activeBubble = null;
       nextBubbleAt = performance.now() + 2600 + Math.random() * 2600;
 
-      // --- Spawn 10 well-spread Vehicles (8 cars + 2 motorcycles) ---
+      // --- Spawn 10 well-spread Vehicles (8 cars + 2 motorcycles) strictly on primary/secondary/tertiary/residential ---
       const vehRoads = pickSpreadRoadIndices(roads, majorRoadIndices, MAX_VEHICLES, bounds, 4, 3);
       const nextVehicles: VehicleEntity[] = [];
+      const exactLaneOffsetM = laneSign * VEHICLE_LANE_OFFSET_M;
 
       for (let i = 0; i < vehRoads.length && nextVehicles.length < MAX_VEHICLES; i++) {
         const isMoto = i >= MAX_VEHICLES - 2; // 2 motorcycles
@@ -641,10 +640,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
         const dist = (0.12 + ((i * 0.23 + Math.random() * 0.14) % 0.76)) * seg.totalDist;
         const baseSpeed = isMoto ? 10.5 + Math.random() * 2.5 : 7.5 + Math.random() * 2.5;
-        // Strict single-lane offset inside road half-width
-        const laneOffset =
-          laneSign * clamp(seg.roadHalfWidthM * 0.48, isMoto ? 1.0 : 1.25, isMoto ? 1.8 : 2.3);
-        const pos = sampleSegmentAtDist(seg, dist, laneOffset, dir);
+        const pos = sampleSegmentAtDist(seg, dist, exactLaneOffsetM, dir);
 
         nextVehicles.push({
           roadIdx,
@@ -654,7 +650,10 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           speed: baseSpeed,
           isMoto,
           color: isMoto ? MOTO_COLORS[i % MOTO_COLORS.length] : CAR_COLORS[i % CAR_COLORS.length],
+          alpha: 1,
+          fadeState: 'active',
           stuckTime: 0,
+          hasHeading: false,
           lng: pos.lng,
           lat: pos.lat,
           nextLng: pos.nextLng,
@@ -948,73 +947,123 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         activeBubble = null;
       }
 
-      // Update Vehicles (visible zoom >= 15.5) — keep flowing smoothly!
+      // Update Vehicles (visible zoom >= 15.5) — exact polyline interpolation, 1.8m lane offset, fade respawn on dead-end
       if (zoom >= MIN_VEHICLE_ZOOM - 0.15 && vehicles.length > 0) {
+        const exactLaneOffsetM = laneSign * VEHICLE_LANE_OFFSET_M;
+
+        const respawnVehicle = (v: VehicleEntity) => {
+          const visible = majorRoadIndices.filter((idx) => roads[idx]?.onScreen);
+          const pool = visible.length > 0 ? visible : majorRoadIndices;
+          if (pool.length === 0) return;
+          const nextIdx = pool[Math.floor(Math.random() * pool.length)];
+          const nextSeg = roads[nextIdx];
+          if (!nextSeg) return;
+          const nextDir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+          v.roadIdx = nextIdx;
+          v.dir = nextDir;
+          v.dist = nextDir === 1 ? 1.5 : Math.max(1.5, nextSeg.totalDist - 1.5);
+          v.speed = v.baseSpeed * 0.85;
+          v.alpha = 0;
+          v.fadeState = 'in';
+          v.stuckTime = 0;
+          v.hasHeading = false;
+        };
+
         for (let i = 0; i < vehicles.length; i++) {
           const v = vehicles[i];
           const seg = roads[v.roadIdx];
-          if (!seg) continue;
+          if (!seg) {
+            respawnVehicle(v);
+            continue;
+          }
 
-          const laneOffset =
-            laneSign *
-            clamp(seg.roadHalfWidthM * 0.48, v.isMoto ? 1.0 : 1.25, v.isMoto ? 1.8 : 2.3);
+          if (v.fadeState === 'in') {
+            v.alpha = Math.min(1, v.alpha + dt * 2.4);
+            if (v.alpha >= 1) v.fadeState = 'active';
+          } else if (v.fadeState === 'out') {
+            v.alpha = Math.max(0, v.alpha - dt * 2.5);
+            v.speed = Math.max(0, v.speed - dt * 8);
+            if (v.alpha <= 0.01) {
+              respawnVehicle(v);
+              continue;
+            }
+          }
 
-          // Check vehicle spacing ahead in the exact same road & lane direction
-          let blocked = false;
-          for (let j = 0; j < vehicles.length; j++) {
-            if (i === j) continue;
-            const other = vehicles[j];
-            if (other.roadIdx === v.roadIdx && other.dir === v.dir) {
-              const gap = (other.dist - v.dist) * v.dir;
-              if (gap > 0 && gap < (v.isMoto ? 6 : 9)) {
-                blocked = true;
-                break;
+          if (v.fadeState !== 'out') {
+            // Check spacing ahead in exact same road & direction
+            let blocked = false;
+            for (let j = 0; j < vehicles.length; j++) {
+              if (i === j) continue;
+              const other = vehicles[j];
+              if (other.fadeState === 'out') continue;
+              if (other.roadIdx === v.roadIdx && other.dir === v.dir) {
+                const gap = (other.dist - v.dist) * v.dir;
+                if (gap > 0 && gap < (v.isMoto ? 6 : 9)) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+
+            if (blocked) {
+              v.stuckTime += dt;
+              if (v.stuckTime > 1.6) {
+                blocked = false;
+                v.stuckTime = 0;
+              }
+            } else {
+              v.stuckTime = 0;
+            }
+
+            const targetSpeed = blocked ? 0 : v.baseSpeed;
+            v.speed += (targetSpeed - v.speed) * Math.min(1, dt * 4.5);
+            v.dist += v.speed * v.dir * dt;
+
+            if (v.dist >= seg.totalDist || v.dist <= 0) {
+              const endCoord =
+                v.dist >= seg.totalDist ? seg.coords[seg.coords.length - 1] : seg.coords[0];
+              const turn = pickConnectedRoad(v.roadIdx, endCoord, majorRoadIndices, 14);
+              if (turn) {
+                v.roadIdx = turn.roadIdx;
+                v.dir = turn.dir;
+                v.dist = turn.dir === 1 ? 0.5 : Math.max(0.5, roads[turn.roadIdx].totalDist - 0.5);
+              } else {
+                // Dead-end: fade out cleanly and respawn on another visible road (never reverse across grass)
+                v.dist = clamp(v.dist, 0.2, seg.totalDist - 0.2);
+                v.fadeState = 'out';
               }
             }
           }
 
-          // Anti-deadlock: if stopped briefly, smoothly resume or turn so vehicles never stall
-          if (blocked) {
-            v.stuckTime += dt;
-            if (v.stuckTime > 1.8) {
-              blocked = false;
-              v.stuckTime = 0;
-            }
-          } else {
-            v.stuckTime = 0;
-          }
-
-          const targetSpeed = blocked ? 0 : v.baseSpeed;
-          v.speed += (targetSpeed - v.speed) * Math.min(1, dt * 4.5);
-          v.dist += v.speed * v.dir * dt;
-
-          if (v.dist >= seg.totalDist || v.dist <= 0) {
-            const endCoord =
-              v.dist >= seg.totalDist ? seg.coords[seg.coords.length - 1] : seg.coords[0];
-            const turn = pickConnectedRoad(v.roadIdx, endCoord, majorRoadIndices);
-            if (turn) {
-              v.roadIdx = turn.roadIdx;
-              v.dir = turn.dir;
-              v.dist = turn.dir === 1 ? 1.0 : roads[turn.roadIdx].totalDist - 1.0;
-            } else {
-              v.dir = v.dir === 1 ? -1 : 1;
-              v.dist = clamp(v.dist, 0.5, seg.totalDist - 0.5);
-            }
-          }
-
           const activeSeg = roads[v.roadIdx];
-          const activeLane =
-            laneSign *
-            clamp(activeSeg.roadHalfWidthM * 0.48, v.isMoto ? 1.0 : 1.25, v.isMoto ? 1.8 : 2.3);
-          const pos = sampleSegmentAtDist(activeSeg, v.dist, activeLane, v.dir);
+          if (!activeSeg) continue;
+          const pos = sampleSegmentAtDist(activeSeg, v.dist, exactLaneOffsetM, v.dir);
+          // Smooth lookahead along the actual polyline curve for realistic corner turning
+          const aheadDist = clamp(v.dist + v.dir * 3.5, 0, activeSeg.totalDist);
+          const aheadPos =
+            Math.abs(aheadDist - v.dist) >= 0.6
+              ? sampleSegmentAtDist(activeSeg, aheadDist, exactLaneOffsetM, v.dir)
+              : { lng: pos.nextLng, lat: pos.nextLat };
+
           v.lng = pos.lng;
           v.lat = pos.lat;
-          v.nextLng = pos.nextLng;
-          v.nextLat = pos.nextLat;
+          v.nextLng = aheadPos.lng;
+          v.nextLat = aheadPos.lat;
 
           const pA = map.project([pos.lng, pos.lat]);
-          const pB = map.project([pos.nextLng, pos.nextLat]);
-          v.headingRad = Math.atan2(pB.y - pA.y, pB.x - pA.x);
+          const pB = map.project([aheadPos.lng, aheadPos.lat]);
+          const targetHeading = Math.atan2(pB.y - pA.y, pB.x - pA.x);
+
+          if (!v.hasHeading) {
+            v.headingRad = targetHeading;
+            v.hasHeading = true;
+          } else {
+            // Shortest angular difference interpolation for smooth bends
+            let delta = targetHeading - v.headingRad;
+            while (delta > Math.PI) delta -= Math.PI * 2;
+            while (delta < -Math.PI) delta += Math.PI * 2;
+            v.headingRad += delta * Math.min(1, dt * 9);
+          }
         }
       }
     };
@@ -1123,8 +1172,8 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       shirtColor: string,
       hairColor: string,
     ) => {
-      // Total real-world height = 1.7m, anchored strictly at feet (0, 0)
-      const h = NPC_HEIGHT_M * pxPerMeter;
+      // Visual height = 1.7m * 1.4 = 2.38m for crisp readability at zoom 18-19 (still smaller than houses)
+      const h = NPC_HEIGHT_M * NPC_VISUAL_SCALE * pxPerMeter;
       if (h < 1.2) return;
 
       const bodyW = h * 0.34;
@@ -1197,8 +1246,8 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       const boxW = Math.min(maxBubbleW, Math.max(96, widest + padX * 2));
       const boxH = padY * 2 + localLines.length * 14 + enLines.length * 12 + 3;
 
-      const bx = clamp(x - boxW / 2, 10, lastCanvasW - boxW - 10);
-      const by = clamp(y - boxH - 12, 68, lastCanvasH - boxH - 110);
+      const bx = clamp(x - boxW / 2, 8, lastCanvasW - boxW - 8);
+      const by = clamp(y - boxH - 10, 62, lastCanvasH - boxH - 104);
 
       // Shadow + crisp white card
       ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
@@ -1303,10 +1352,11 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           }
         }
 
-        // Queue Vehicles (max 10, real-world 4.2m×1.8m car / 2.0m motor)
+        // Queue Vehicles (max 10, real-world 4.2m×1.8m car / 2.0m motor, with smooth fade-out/in alpha)
         if (vehicleAlpha > 0.01 && vehicles.length > 0) {
           for (let i = 0; i < vehicles.length; i++) {
             const v = vehicles[i];
+            if (v.alpha <= 0.01) continue;
             const p = map.project([v.lng, v.lat]);
             if (p.x < -30 || p.x > lastCanvasW + 30 || p.y < -30 || p.y > lastCanvasH + 30) continue;
             const ppm = getPxPerMeterAtY(p.y);
@@ -1314,14 +1364,14 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
             items.push({
               sortY: p.y,
               draw: () => {
-                ctx.globalAlpha = vehicleAlpha;
+                ctx.globalAlpha = vehicleAlpha * v.alpha;
                 drawVehicle(p.x, p.y, v.headingRad, ppm, v.isMoto, v.color);
               },
             });
           }
         }
 
-        // Queue NPCs (max 12, real-world 1.7m tall, feet anchored strictly to ground)
+        // Queue NPCs (max 12, 1.4x visual height = 2.38m, feet anchored strictly to ground)
         let talkingBubbleCoords: { x: number; y: number; phrase: NpcPhrase } | null = null;
         if (npcAlpha > 0.01 && npcs.length > 0) {
           for (let i = 0; i < npcs.length; i++) {
@@ -1341,7 +1391,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
             if (activeBubble && activeBubble.npcIndex === i) {
               talkingBubbleCoords = {
                 x: p.x,
-                y: p.y - NPC_HEIGHT_M * ppm,
+                y: p.y - NPC_HEIGHT_M * NPC_VISUAL_SCALE * ppm,
                 phrase: activeBubble.phrase,
               };
             }

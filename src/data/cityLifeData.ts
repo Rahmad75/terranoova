@@ -274,10 +274,10 @@ const AR_COUNTRIES = new Set([
   'MA', 'DZ', 'TN', 'LY', 'SD', 'PS', 'MR', 'SO',
 ]);
 
-// Left-hand traffic countries (strictly includes Indonesia, Malaysia, Brunei, UK, Japan)
+// Left-hand traffic countries (includes Indonesia, Malaysia, Brunei, Fiji, UK, Japan, Australia)
 const LEFT_HAND_TRAFFIC_COUNTRIES = new Set([
-  'ID', 'MY', 'BN', 'GB', 'JP',
-  'AU', 'NZ', 'SG', 'TH', 'IN', 'IE', 'ZA', 'KE', 'LK', 'PK', 'BD', 'NP', 'CY', 'MT',
+  'ID', 'MY', 'BN', 'FJ', 'GB', 'JP', 'AU',
+  'NZ', 'SG', 'TH', 'IN', 'IE', 'ZA', 'KE', 'LK', 'PK', 'BD', 'NP', 'CY', 'MT',
 ]);
 
 export function getCountryLanguage(countryCode?: string | null): CityLanguage {
