@@ -1,0 +1,144 @@
+export const KTP_STORAGE_KEY = 'terranoova_ktp_v1';
+export const HOUSE_STORAGE_KEY = 'terranoova_house_v1';
+
+export interface PlayerKtp {
+  username: string;
+  countryCode: string;
+  avatarId: string;
+  ktpNumber: string; // e.g., ID-482917
+  issuedAtIso: string;
+}
+
+export interface PlayerHouse {
+  countryCode: string;
+  countryName: string;
+  cityName: string;
+  lng: number;
+  lat: number;
+  /** Outer ring of the claimed building footprint in [lng, lat] */
+  footprintRing: [number, number][];
+  baseAreaM2: number;
+  isRare: boolean; // baseAreaM2 < 15
+  level: number; // 1..10
+  pendingLevel: number | null;
+  buildStartedAt: number | null; // epoch ms
+  buildEndsAt: number | null; // epoch ms
+  claimedAtIso: string;
+}
+
+export const USERNAME_REGEX = /^[A-Za-z0-9_]{3,16}$/;
+
+export function isValidUsername(name: string): boolean {
+  return USERNAME_REGEX.test(name.trim());
+}
+
+export function generateKtpNumber(countryCode: string): string {
+  const digits = Math.floor(100000 + Math.random() * 900000);
+  return `${countryCode.toUpperCase()}-${digits}`;
+}
+
+export function loadKtp(): PlayerKtp | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(KTP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlayerKtp>;
+    if (
+      typeof parsed.username !== 'string' ||
+      !isValidUsername(parsed.username) ||
+      typeof parsed.countryCode !== 'string' ||
+      parsed.countryCode.length < 2 ||
+      typeof parsed.avatarId !== 'string' ||
+      typeof parsed.ktpNumber !== 'string' ||
+      typeof parsed.issuedAtIso !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      username: parsed.username,
+      countryCode: parsed.countryCode.toUpperCase(),
+      avatarId: parsed.avatarId,
+      ktpNumber: parsed.ktpNumber,
+      issuedAtIso: parsed.issuedAtIso,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveKtp(ktp: PlayerKtp): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(KTP_STORAGE_KEY, JSON.stringify(ktp));
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
+
+export function reconcileHouseTimer(house: PlayerHouse, nowMs = Date.now()): PlayerHouse {
+  if (
+    house.pendingLevel !== null &&
+    house.buildEndsAt !== null &&
+    nowMs >= house.buildEndsAt
+  ) {
+    return {
+      ...house,
+      level: Math.max(house.level, Math.min(10, house.pendingLevel)),
+      pendingLevel: null,
+      buildStartedAt: null,
+      buildEndsAt: null,
+    };
+  }
+  return house;
+}
+
+export function loadHouse(): PlayerHouse | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(HOUSE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PlayerHouse>;
+    if (
+      typeof parsed.countryCode !== 'string' ||
+      typeof parsed.lng !== 'number' ||
+      typeof parsed.lat !== 'number' ||
+      typeof parsed.baseAreaM2 !== 'number' ||
+      typeof parsed.level !== 'number' ||
+      !Array.isArray(parsed.footprintRing) ||
+      parsed.footprintRing.length < 3
+    ) {
+      return null;
+    }
+    const loaded: PlayerHouse = {
+      countryCode: parsed.countryCode.toUpperCase(),
+      countryName: typeof parsed.countryName === 'string' ? parsed.countryName : parsed.countryCode,
+      cityName: typeof parsed.cityName === 'string' ? parsed.cityName : '-',
+      lng: parsed.lng,
+      lat: parsed.lat,
+      footprintRing: parsed.footprintRing as [number, number][],
+      baseAreaM2: parsed.baseAreaM2,
+      isRare: Boolean(parsed.isRare ?? parsed.baseAreaM2 < 15),
+      level: Math.max(1, Math.min(10, Math.floor(parsed.level))),
+      pendingLevel: typeof parsed.pendingLevel === 'number' ? parsed.pendingLevel : null,
+      buildStartedAt: typeof parsed.buildStartedAt === 'number' ? parsed.buildStartedAt : null,
+      buildEndsAt: typeof parsed.buildEndsAt === 'number' ? parsed.buildEndsAt : null,
+      claimedAtIso: typeof parsed.claimedAtIso === 'string' ? parsed.claimedAtIso : new Date().toISOString(),
+    };
+    const reconciled = reconcileHouseTimer(loaded);
+    if (reconciled !== loaded) {
+      saveHouse(reconciled);
+    }
+    return reconciled;
+  } catch {
+    return null;
+  }
+}
+
+export function saveHouse(house: PlayerHouse): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HOUSE_STORAGE_KEY, JSON.stringify(house));
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}

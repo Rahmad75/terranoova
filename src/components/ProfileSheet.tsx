@@ -7,11 +7,16 @@ import {
   type PassportProgress,
 } from '../utils/passportStorage';
 
+import type { PlayerKtp } from '../utils/playerStorage';
+import { KtpCard } from './KtpCard';
+import { PlayerAvatar } from './PlayerAvatar';
+
 const AVATAR_SRC = '/src/assets/images/player_avatar_1798681331640.jpg';
 
 interface ProfileSheetProps {
   isOpen: boolean;
   progress: PassportProgress;
+  ktp?: PlayerKtp | null;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
   onOpenWorldSheet: () => void;
@@ -20,6 +25,7 @@ interface ProfileSheetProps {
 export function ProfileSheet({
   isOpen,
   progress,
+  ktp = null,
   onClose,
   onSelectCountry,
   onOpenWorldSheet,
@@ -75,7 +81,9 @@ export function ProfileSheet({
         <div className="flex items-center justify-between gap-3 px-4 pt-1 pb-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-12 h-12 rounded-full overflow-hidden shrink-0 ring-2 ring-teal-500/35 bg-gradient-to-br from-sky-200 to-teal-200 flex items-center justify-center">
-              {avatarFailed ? (
+              {ktp ? (
+                <PlayerAvatar avatarId={ktp.avatarId} className="w-full h-full" />
+              ) : avatarFailed ? (
                 <span className="text-base font-extrabold text-teal-800">P</span>
               ) : (
                 <img
@@ -89,7 +97,7 @@ export function ProfileSheet({
             </div>
             <div className="min-w-0">
               <h2 className="text-[18px] font-extrabold tracking-tight text-slate-900 truncate">
-                Player
+                {ktp?.username ?? 'Player'}
               </h2>
               <p className="text-[12px] font-semibold text-teal-700 tabular-nums">
                 Level {progress.level} · {progress.gold} Gold · {progress.xp} XP
@@ -106,6 +114,13 @@ export function ProfileSheet({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* KTP Terranoova Card */}
+        {ktp && (
+          <div className="px-4 pb-3 shrink-0">
+            <KtpCard ktp={ktp} />
+          </div>
+        )}
 
         {/* XP progress card */}
         <div className="px-4 pb-3 shrink-0">

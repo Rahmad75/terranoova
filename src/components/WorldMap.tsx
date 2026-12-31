@@ -5,10 +5,23 @@ import type { Country } from '../data/countries';
 import { createFacadePatternImageData } from '../utils/citySprites';
 import { CityLifeLayer } from './CityLifeLayer';
 
+import { getHouseLevelDef } from '../data/houseLevels';
+import type { PlayerHouse } from '../utils/playerStorage';
+import { computeBuildingAreaM2, scaleRingFromCentroid } from '../utils/polygonArea';
+import type { TappedBuildingInfo } from './BuildingClaimPopup';
+
 const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const FACADE_IMAGE_ID = 'terranoova-facade';
 const DEFAULT_CENTER: [number, number] = [108, 6];
 const DEFAULT_ZOOM = 2;
+
+const HOUSE_SOURCE_ID = 'terranoova-player-house-source';
+const HOUSE_WALLS_LAYER_ID = 'terranoova-player-house-walls';
+const HOUSE_TIER_LAYER_ID = 'terranoova-player-house-tier';
+const HOUSE_ROOF_LAYER_ID = 'terranoova-player-house-roof';
+const TAPPED_SOURCE_ID = 'terranoova-tapped-building-source';
+const TAPPED_FILL_LAYER_ID = 'terranoova-tapped-building-fill';
+const TAPPED_LINE_LAYER_ID = 'terranoova-tapped-building-line';
 
 // Vite pre-bundles maplibre-gl into .vite/deps/, breaking its default relative worker lookup.
 if (typeof window !== 'undefined') {
@@ -18,8 +31,13 @@ if (typeof window !== 'undefined') {
 interface WorldMapProps {
   selectedCountry: Country | null;
   resetTrigger: number;
+  house?: PlayerHouse | null;
+  ktpUsername?: string | null;
+  tappedBuildingRing?: [number, number][] | null;
+  flyToHouseTrigger?: number;
   onMapInteract?: () => void;
   onFlyEnd?: (country: Country) => void;
+  onBuildingTap?: (info: TappedBuildingInfo) => void;
 }
 
 function findFirstSymbolLayerId(map: maplibregl.Map): string | undefined {
@@ -443,14 +461,32 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
   }
 }
 
-export function WorldMap({ selectedCountry, resetTrigger, onMapInteract, onFlyEnd }: WorldMapProps) {
+export function WorldMap({
+  selectedCountry,
+  resetTrigger,
+  house = null,
+  ktpUsername = null,
+  tappedBuildingRing = null,
+  flyToHouseTrigger = 0,
+  onMapInteract,
+  onFlyEnd,
+  onBuildingTap,
+}: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
+  const houseMarkerRef = useRef<maplibregl.Marker | null>(null);
   const isFirstResetRef = useRef(true);
+  const isFirstHouseFlyRef = useRef(true);
   const forced2DRef = useRef(false);
   const onFlyEndRef = useRef(onFlyEnd);
   onFlyEndRef.current = onFlyEnd;
+  const onBuildingTapRef = useRef(onBuildingTap);
+  onBuildingTapRef.current = onBuildingTap;
+  const houseRef = useRef(house);
+  houseRef.current = house;
+  const selectedCountryRef = useRef(selectedCountry);
+  selectedCountryRef.current = selectedCountry;
 
   const [isLoading, setIsLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -548,12 +584,66 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract, onFlyEn
       onMapInteract?.();
     });
 
+    map.on('click', (e: maplibregl.MapMouseEvent) => {
+      if (!onBuildingTapRef.current) return;
+      if (map.getZoom() < 14.0) return;
+
+      let features: maplibregl.MapGeoJSONFeature[] = [];
+      try {
+        features = map.queryRenderedFeatures(e.point);
+      } catch {
+        return;
+      }
+
+      const buildingFeat = features.find(
+        (f) =>
+          f.sourceLayer === 'building' &&
+          f.geometry &&
+          (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'),
+      );
+      if (!buildingFeat) return;
+
+      const parsed = computeBuildingAreaM2(buildingFeat.geometry);
+      if (!parsed) return;
+
+      // Best-effort local city/town name from already-rendered place labels (zero API fetch!)
+      let cityName = selectedCountryRef.current?.capital ?? '';
+      try {
+        const placeFeats = map.queryRenderedFeatures({
+          filter: [
+            'in',
+            ['get', 'class'],
+            ['literal', ['city', 'town', 'village', 'suburb']],
+          ],
+        });
+        for (const pf of placeFeats) {
+          const props = (pf.properties || {}) as Record<string, unknown>;
+          const nm = String(props['name:id'] || props['name:en'] || props['name'] || '').trim();
+          if (nm) {
+            cityName = nm;
+            break;
+          }
+        }
+      } catch {
+        // fallback to capital name
+      }
+
+      onBuildingTapRef.current({
+        areaM2: parsed.areaM2,
+        footprintRing: parsed.outerRing,
+        centroid: parsed.centroid,
+        cityName,
+      });
+    });
+
     mapRef.current = map;
     setMapInstance(map);
 
     return () => {
       markerRef.current?.remove();
       markerRef.current = null;
+      houseMarkerRef.current?.remove();
+      houseMarkerRef.current = null;
       setMapInstance(null);
       map.remove();
       mapRef.current = null;
@@ -661,6 +751,268 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract, onFlyEn
       essential: true,
     });
   }, [resetTrigger]);
+
+  // Fly directly to the player's claimed house when requested from Menu Rumah
+  useEffect(() => {
+    if (isFirstHouseFlyRef.current) {
+      isFirstHouseFlyRef.current = false;
+      return;
+    }
+    const map = mapRef.current;
+    const h = houseRef.current;
+    if (!map || !h) return;
+
+    forced2DRef.current = false;
+    map.flyTo({
+      center: [h.lng, h.lat],
+      zoom: 18.6,
+      pitch: 52,
+      bearing: -20,
+      duration: 2400,
+      essential: true,
+    });
+  }, [flyToHouseTrigger]);
+
+  // Highlight ONLY the single building tapped by the player while hunting (zero cheat hints!)
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+
+    const syncHighlight = () => {
+      if (!map.isStyleLoaded()) return;
+      const data = {
+        type: 'FeatureCollection' as const,
+        features: tappedBuildingRing
+          ? [
+              {
+                type: 'Feature' as const,
+                properties: {},
+                geometry: {
+                  type: 'Polygon' as const,
+                  coordinates: [tappedBuildingRing],
+                },
+              },
+            ]
+          : [],
+      };
+
+      const existing = map.getSource(TAPPED_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+      if (existing) {
+        existing.setData(data);
+        return;
+      }
+
+      if (!tappedBuildingRing) return;
+      try {
+        map.addSource(TAPPED_SOURCE_ID, { type: 'geojson', data });
+        map.addLayer({
+          id: TAPPED_FILL_LAYER_ID,
+          type: 'fill',
+          source: TAPPED_SOURCE_ID,
+          paint: {
+            'fill-color': '#10b981',
+            'fill-opacity': 0.28,
+          },
+        });
+        map.addLayer({
+          id: TAPPED_LINE_LAYER_ID,
+          type: 'line',
+          source: TAPPED_SOURCE_ID,
+          paint: {
+            'line-color': '#059669',
+            'line-width': 3,
+          },
+        });
+      } catch {
+        // Ignore if style reloading
+      }
+    };
+
+    if (map.isStyleLoaded()) {
+      syncHighlight();
+    } else {
+      map.once('load', syncHighlight);
+    }
+    map.on('style.load', syncHighlight);
+    return () => {
+      map.off('style.load', syncHighlight);
+    };
+  }, [mapInstance, tappedBuildingRing]);
+
+  // Render evolving 3D player house model + "Rumah [username]" marker on the map
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+
+    houseMarkerRef.current?.remove();
+    houseMarkerRef.current = null;
+
+    const syncHouse = () => {
+      if (!map.isStyleLoaded()) return;
+
+      if (!house) {
+        const src = map.getSource(HOUSE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        src?.setData({ type: 'FeatureCollection', features: [] });
+        return;
+      }
+
+      const def = getHouseLevelDef(house.level);
+      const centroid: [number, number] = [house.lng, house.lat];
+      const baseRing = scaleRingFromCentroid(house.footprintRing, centroid, def.scale);
+      const tierRing = scaleRingFromCentroid(house.footprintRing, centroid, def.scale * 0.68);
+      const roofRing = scaleRingFromCentroid(
+        house.footprintRing,
+        centroid,
+        def.scale * (def.hasUpperTier ? 0.72 : 1.1),
+      );
+
+      const features: Array<{
+        type: 'Feature';
+        properties: { part: string; color: string; base: number; height: number };
+        geometry: { type: 'Polygon'; coordinates: [number, number][][] };
+      }> = [
+        {
+          type: 'Feature',
+          properties: {
+            part: 'wall',
+            color: def.wallColor,
+            base: 0,
+            height: def.wallHeightM,
+          },
+          geometry: { type: 'Polygon', coordinates: [baseRing] },
+        },
+        {
+          type: 'Feature',
+          properties: {
+            part: 'roof',
+            color: def.roofColor,
+            base: def.hasUpperTier ? def.wallHeightM + def.wallHeightM * 0.36 : def.wallHeightM,
+            height:
+              (def.hasUpperTier ? def.wallHeightM + def.wallHeightM * 0.36 : def.wallHeightM) +
+              def.roofHeightM,
+          },
+          geometry: { type: 'Polygon', coordinates: [roofRing] },
+        },
+      ];
+
+      if (def.hasUpperTier) {
+        features.push({
+          type: 'Feature',
+          properties: {
+            part: 'tier',
+            color: def.trimColor,
+            base: def.wallHeightM,
+            height: def.wallHeightM + def.wallHeightM * 0.36,
+          },
+          geometry: { type: 'Polygon', coordinates: [tierRing] },
+        });
+      }
+
+      const data = { type: 'FeatureCollection' as const, features };
+      const existing = map.getSource(HOUSE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+      if (existing) {
+        existing.setData(data);
+      } else {
+        try {
+          map.addSource(HOUSE_SOURCE_ID, { type: 'geojson', data });
+          map.addLayer({
+            id: HOUSE_WALLS_LAYER_ID,
+            type: 'fill-extrusion',
+            source: HOUSE_SOURCE_ID,
+            filter: ['==', ['get', 'part'], 'wall'],
+            minzoom: 13,
+            paint: {
+              'fill-extrusion-color': ['get', 'color'],
+              'fill-extrusion-base': ['get', 'base'],
+              'fill-extrusion-height': ['get', 'height'],
+              'fill-extrusion-opacity': 0.98,
+            },
+          });
+          map.addLayer({
+            id: HOUSE_TIER_LAYER_ID,
+            type: 'fill-extrusion',
+            source: HOUSE_SOURCE_ID,
+            filter: ['==', ['get', 'part'], 'tier'],
+            minzoom: 13,
+            paint: {
+              'fill-extrusion-color': ['get', 'color'],
+              'fill-extrusion-base': ['get', 'base'],
+              'fill-extrusion-height': ['get', 'height'],
+              'fill-extrusion-opacity': 0.98,
+            },
+          });
+          map.addLayer({
+            id: HOUSE_ROOF_LAYER_ID,
+            type: 'fill-extrusion',
+            source: HOUSE_SOURCE_ID,
+            filter: ['==', ['get', 'part'], 'roof'],
+            minzoom: 13,
+            paint: {
+              'fill-extrusion-color': ['get', 'color'],
+              'fill-extrusion-base': ['get', 'base'],
+              'fill-extrusion-height': ['get', 'height'],
+              'fill-extrusion-opacity': 0.98,
+            },
+          });
+        } catch {
+          // Ignore if style reloading
+        }
+      }
+    };
+
+    if (map.isStyleLoaded()) {
+      syncHouse();
+    } else {
+      map.once('load', syncHouse);
+    }
+    map.on('style.load', syncHouse);
+
+    if (house) {
+      const def = getHouseLevelDef(house.level);
+      const labelEl = document.createElement('div');
+      labelEl.style.cssText =
+        'pointer-events:none;display:flex;flex-direction:column;align-items:center;transform:translateY(-8px);';
+
+      const pill = document.createElement('div');
+      pill.style.cssText =
+        'display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:9999px;background:rgba(255,255,255,0.96);border:1.5px solid #059669;box-shadow:0 5px 16px rgba(15,23,42,0.18);white-space:nowrap;font-family:"Plus Jakarta Sans",sans-serif;';
+
+      const dot = document.createElement('span');
+      dot.style.cssText = `width:8px;height:8px;border-radius:9999px;background:${def.roofColor};display:inline-block;flex-shrink:0;`;
+
+      const txt = document.createElement('span');
+      txt.textContent = `Rumah ${ktpUsername || 'Player'}`;
+      txt.style.cssText = 'font-size:11px;font-weight:800;color:#064e3b;';
+
+      const lvl = document.createElement('span');
+      lvl.textContent = `Lv.${house.level}`;
+      lvl.style.cssText =
+        'font-size:9.5px;font-weight:800;color:#047857;background:#d1fae5;padding:1px 5px;border-radius:9999px;';
+
+      pill.appendChild(dot);
+      pill.appendChild(txt);
+      pill.appendChild(lvl);
+
+      const stem = document.createElement('div');
+      stem.style.cssText = 'width:2px;height:12px;background:#059669;opacity:0.85;';
+
+      labelEl.appendChild(pill);
+      labelEl.appendChild(stem);
+
+      houseMarkerRef.current = new maplibregl.Marker({
+        element: labelEl,
+        anchor: 'bottom',
+      })
+        .setLngLat([house.lng, house.lat])
+        .addTo(map);
+    }
+
+    return () => {
+      map.off('style.load', syncHouse);
+      houseMarkerRef.current?.remove();
+      houseMarkerRef.current = null;
+    };
+  }, [mapInstance, house, ktpUsername]);
 
   const handleZoomIn = useCallback(() => {
     mapRef.current?.zoomIn({ duration: 280 });

@@ -2,12 +2,17 @@ import { useState } from 'react';
 import { ChevronRight, Globe2, X } from 'lucide-react';
 import type { ContinentMeta, Country } from '../data/countries';
 
+import { PlayerAvatar } from './PlayerAvatar';
+
 const AVATAR_SRC = '/src/assets/images/player_avatar_1798681331640.jpg';
 
 interface TopBarProps {
   selectedCountry: Country | null;
   selectedContinent: ContinentMeta | null;
+  username?: string;
+  avatarId?: string | null;
   gold?: number;
+  diamond?: number;
   level?: number;
   onResetWorld: () => void;
   onOpenWorldSheet: () => void;
@@ -38,7 +43,10 @@ function DiamondGemIcon() {
 export function TopBar({
   selectedCountry,
   selectedContinent,
+  username = 'Player',
+  avatarId = null,
   gold = 0,
+  diamond = 0,
   level = 1,
   onResetWorld,
   onOpenWorldSheet,
@@ -51,10 +59,12 @@ export function TopBar({
       <div className="max-w-lg mx-auto mt-2 flex flex-col gap-2">
         {/* Main floating top bar */}
         <header className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl bg-white/92 backdrop-blur-md shadow-[0_6px_24px_rgba(15,23,42,0.11)] border border-white/85">
-          {/* Left: Round Avatar + Player + Level 1 */}
+          {/* Left: Round Avatar + Player + Level */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 ring-2 ring-teal-500/35 bg-gradient-to-br from-sky-200 to-teal-200 flex items-center justify-center">
-              {avatarFailed ? (
+              {avatarId ? (
+                <PlayerAvatar avatarId={avatarId} className="w-full h-full" />
+              ) : avatarFailed ? (
                 <span className="text-sm font-extrabold text-teal-800">P</span>
               ) : (
                 <img
@@ -68,7 +78,7 @@ export function TopBar({
             </div>
             <div className="flex flex-col leading-tight min-w-0">
               <span className="text-[14px] font-bold text-slate-900 truncate whitespace-nowrap">
-                Player
+                {username}
               </span>
               <span className="text-[11px] font-semibold text-teal-700 tabular-nums whitespace-nowrap">
                 Level {level}
@@ -76,7 +86,7 @@ export function TopBar({
             </div>
           </div>
 
-          {/* Right: Gold & 0 Diamond */}
+          {/* Right: Gold & Diamond */}
           <div className="flex items-center gap-2.5 shrink-0 pr-1">
             <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${gold} Gold`}>
               <GoldCoinIcon />
@@ -88,10 +98,10 @@ export function TopBar({
 
             <div className="w-px h-5 bg-slate-200" aria-hidden="true" />
 
-            <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label="0 Diamond">
+            <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${diamond} Diamond`}>
               <DiamondGemIcon />
               <div className="flex items-baseline gap-1">
-                <span className="text-[13px] font-bold text-slate-900 tabular-nums">0</span>
+                <span className="text-[13px] font-bold text-slate-900 tabular-nums">{diamond}</span>
                 <span className="text-[11px] font-semibold text-sky-700">Diamond</span>
               </div>
             </div>

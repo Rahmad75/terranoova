@@ -5,6 +5,7 @@ export const XP_PER_LEVEL = 100;
 
 export interface PassportProgress {
   gold: number;
+  diamond: number;
   xp: number;
   level: number;
   /** Map of ISO-2 uppercase country code -> ISO date string when stamped */
@@ -13,6 +14,7 @@ export interface PassportProgress {
 
 const DEFAULT_PROGRESS: PassportProgress = {
   gold: 0,
+  diamond: 0,
   xp: 0,
   level: 1,
   visited: {},
@@ -30,6 +32,7 @@ export function loadPassportProgress(): PassportProgress {
     const parsed = JSON.parse(raw) as Partial<PassportProgress>;
     const xp = typeof parsed.xp === 'number' && Number.isFinite(parsed.xp) ? Math.max(0, Math.floor(parsed.xp)) : 0;
     const gold = typeof parsed.gold === 'number' && Number.isFinite(parsed.gold) ? Math.max(0, Math.floor(parsed.gold)) : 0;
+    const diamond = typeof parsed.diamond === 'number' && Number.isFinite(parsed.diamond) ? Math.max(0, Math.floor(parsed.diamond)) : 0;
     const visited: Record<string, string> = {};
     if (parsed.visited && typeof parsed.visited === 'object') {
       for (const [k, v] of Object.entries(parsed.visited)) {
@@ -40,6 +43,7 @@ export function loadPassportProgress(): PassportProgress {
     }
     return {
       gold,
+      diamond,
       xp,
       level: calculateLevel(xp),
       visited,
@@ -71,6 +75,7 @@ export function stampCountryInProgress(
   const nextXp = current.xp + STAMP_XP_REWARD;
   const nextLevel = calculateLevel(nextXp);
   const next: PassportProgress = {
+    ...current,
     gold: nextGold,
     xp: nextXp,
     level: nextLevel,
@@ -85,6 +90,32 @@ export function stampCountryInProgress(
     rewarded: true,
     leveledUp: nextLevel > current.level,
   };
+}
+
+export function spendGoldInProgress(
+  current: PassportProgress,
+  amount: number,
+): PassportProgress | null {
+  if (amount <= 0 || current.gold < amount) return null;
+  const next: PassportProgress = {
+    ...current,
+    gold: current.gold - amount,
+  };
+  savePassportProgress(next);
+  return next;
+}
+
+export function spendDiamondInProgress(
+  current: PassportProgress,
+  amount: number,
+): PassportProgress | null {
+  if (amount <= 0 || current.diamond < amount) return null;
+  const next: PassportProgress = {
+    ...current,
+    diamond: current.diamond - amount,
+  };
+  savePassportProgress(next);
+  return next;
 }
 
 export function formatStampDate(isoString: string): string {
