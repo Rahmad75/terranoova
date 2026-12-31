@@ -11,6 +11,7 @@ import { AVATAR_OPTIONS, PlayerAvatar } from './PlayerAvatar';
 
 interface KtpOnboardingModalProps {
   isOpen: boolean;
+  initialUsername?: string;
   initialCountryCode?: string;
   initialAvatarId?: string;
   initialError?: string | null;
@@ -20,13 +21,14 @@ interface KtpOnboardingModalProps {
 
 export function KtpOnboardingModal({
   isOpen,
+  initialUsername,
   initialCountryCode,
   initialAvatarId,
   initialError = null,
   onCreateKtp,
   onStartHunting,
 }: KtpOnboardingModalProps) {
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(() => initialUsername || '');
   const [selectedCountry, setSelectedCountry] = useState<Country | null>(
     () =>
       ALL_COUNTRIES.find((c) => c.code === (initialCountryCode || 'ID')) ??
@@ -41,6 +43,12 @@ export function KtpOnboardingModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdKtp, setCreatedKtp] = useState<PlayerKtp | null>(null);
+
+  useEffect(() => {
+    if (typeof initialUsername === 'string' && initialUsername.length > 0) {
+      setUsername(initialUsername);
+    }
+  }, [initialUsername]);
 
   useEffect(() => {
     if (initialCountryCode) {

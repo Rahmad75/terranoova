@@ -15,6 +15,7 @@ import {
   type PassportProgress,
 } from './passportStorage';
 import {
+  generateKtpNumber,
   getHouseTier,
   HOUSE_STORAGE_KEY,
   isValidUsername,
@@ -25,6 +26,7 @@ import {
   type PlayerHouse,
   type PlayerKtp,
 } from './playerStorage';
+import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
 export const MIGRATION_FLAG_KEY = 'terranoova_cloud_migrated_v1';
 
@@ -271,29 +273,133 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
   };
 }
 
-export function isLegacyDataMigrated(): boolean {
-  if (typeof window === 'undefined') return true;
+export interface MigrationFlagRecord {
+  uid: string;
+  migratedAt: string;
+  source?: 'migrated' | 'new_ktp' | 'cloud_loaded';
+  username?: string;
+}
+
+export function logAllLocalStorageKeys(stage: string): void {
+  if (typeof window === 'undefined') return;
   try {
-    return Boolean(window.localStorage.getItem(MIGRATION_FLAG_KEY));
-  } catch {
-    return true;
+    const found: Record<string, string | null> = {};
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key) continue;
+      // Skip internal Firebase auth keys so tokens are never printed
+      if (key.startsWith('firebase:')) continue;
+      found[key] = window.localStorage.getItem(key);
+    }
+    console.log(`[Terranoova Migration Debug] (${stage}) localStorage keys:`, Object.keys(found), found);
+  } catch (err) {
+    console.log(`[Terranoova Migration Debug] (${stage}) gagal membaca localStorage:`, err);
   }
 }
 
-export function markLegacyDataMigrated(uid: string): void {
+export function readMigrationFlag(): MigrationFlagRecord | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(MIGRATION_FLAG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<MigrationFlagRecord>;
+    if (typeof parsed.uid !== 'string') return null;
+    return {
+      uid: parsed.uid,
+      migratedAt: typeof parsed.migratedAt === 'string' ? parsed.migratedAt : '',
+      source: parsed.source,
+      username: typeof parsed.username === 'string' ? parsed.username : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isLegacyDataMigrated(forUid?: string): boolean {
+  const flag = readMigrationFlag();
+  if (!flag) return false;
+  // Always treat as migrated if this exact user already completed migration/onboarding
+  if (forUid && flag.uid === forUid && (flag.source === 'migrated' || flag.source === 'new_ktp')) {
+    return true;
+  }
+  // Only block migration for other users if legacy data was genuinely migrated or a new KTP was written to cache
+  return flag.source === 'migrated' || flag.source === 'new_ktp';
+}
+
+export function markLegacyDataMigrated(
+  uid: string,
+  source: MigrationFlagRecord['source'] = 'migrated',
+  username?: string,
+): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(
-      MIGRATION_FLAG_KEY,
-      JSON.stringify({ uid, migratedAt: new Date().toISOString() }),
-    );
+    const payload: MigrationFlagRecord = {
+      uid,
+      migratedAt: new Date().toISOString(),
+      source,
+      ...(username ? { username } : {}),
+    };
+    window.localStorage.setItem(MIGRATION_FLAG_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage errors
   }
 }
 
+function parseLegacyKtpFlexible(): { ktp: PlayerKtp | null; rawUsername: string | null } {
+  const strict = loadKtp();
+  if (strict) return { ktp: strict, rawUsername: strict.username };
+  if (typeof window === 'undefined') return { ktp: null, rawUsername: null };
+  try {
+    const raw = window.localStorage.getItem(KTP_STORAGE_KEY);
+    if (!raw) return { ktp: null, rawUsername: null };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const rawUsername =
+      typeof parsed.username === 'string' && parsed.username.trim().length > 0
+        ? parsed.username.trim()
+        : null;
+    const rawCountry =
+      typeof parsed.countryCode === 'string' && parsed.countryCode.trim().length >= 2
+        ? parsed.countryCode.trim().toUpperCase()
+        : typeof parsed.citizenshipCode === 'string' && parsed.citizenshipCode.trim().length >= 2
+          ? parsed.citizenshipCode.trim().toUpperCase()
+          : null;
+
+    if (!rawUsername || !rawCountry) {
+      return { ktp: null, rawUsername };
+    }
+
+    const avatarId =
+      typeof parsed.avatarId === 'string' && parsed.avatarId.trim().length > 0
+        ? parsed.avatarId.trim()
+        : AVATAR_OPTIONS[0].id;
+    const ktpNumber =
+      typeof parsed.ktpNumber === 'string' && /^[A-Z]{2,3}-[0-9]{6}$/.test(parsed.ktpNumber.trim())
+        ? parsed.ktpNumber.trim()
+        : generateKtpNumber(rawCountry);
+    const issuedAtIso =
+      typeof parsed.issuedAtIso === 'string' && parsed.issuedAtIso.trim().length > 0
+        ? parsed.issuedAtIso.trim()
+        : typeof parsed.citizenSince === 'string' && parsed.citizenSince.trim().length > 0
+          ? parsed.citizenSince.trim()
+          : new Date().toISOString();
+
+    return {
+      ktp: {
+        username: rawUsername,
+        countryCode: rawCountry,
+        avatarId,
+        ktpNumber,
+        issuedAtIso,
+      },
+      rawUsername,
+    };
+  } catch {
+    return { ktp: null, rawUsername: null };
+  }
+}
+
 export function readLegacyLocalBundle(): LegacyLocalBundle {
-  const ktp = loadKtp();
+  const { ktp } = parseLegacyKtpFlexible();
   const progress = loadPassportProgress();
   const house = loadHouse();
 
@@ -316,12 +422,29 @@ export function readLegacyLocalBundle(): LegacyLocalBundle {
     progress.xp > 0 ||
     Object.keys(progress.visited).length > 0;
 
-  return {
+  const bundle: LegacyLocalBundle = {
     hasAnyData: Boolean(hasRawKeys && (ktp || hasProgress || house)),
     ktp,
     progress,
     house,
   };
+
+  console.log('[Terranoova Migration Debug] Parsed legacy bundle:', {
+    hasRawKeys,
+    hasAnyData: bundle.hasAnyData,
+    ktp: bundle.ktp,
+    gold: bundle.progress.gold,
+    diamond: bundle.progress.diamond,
+    xp: bundle.progress.xp,
+    level: bundle.progress.level,
+    stampsCount: Object.keys(bundle.progress.visited).length,
+    stamps: bundle.progress.visited,
+    hasHouse: Boolean(bundle.house),
+    houseLevel: bundle.house?.level ?? null,
+    houseCity: bundle.house?.cityName ?? null,
+  });
+
+  return bundle;
 }
 
 export async function loadCloudProfile(uid: string): Promise<HydratedPlayerState | null> {

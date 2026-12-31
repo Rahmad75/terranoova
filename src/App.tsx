@@ -36,8 +36,10 @@ import {
   isLegacyDataMigrated,
   isUsernameAvailable,
   loadCloudProfile,
+  logAllLocalStorageKeys,
   markLegacyDataMigrated,
   readLegacyLocalBundle,
+  readMigrationFlag,
   syncHouseToCloud,
   syncStampToCloud,
 } from './utils/cloudPlayerService';
@@ -89,6 +91,7 @@ export default function App() {
   const [ktp, setKtp] = useState<PlayerKtp | null>(null);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [onboardingDefaults, setOnboardingDefaults] = useState<{
+    username?: string;
     countryCode?: string;
     avatarId?: string;
     error?: string | null;
@@ -162,19 +165,22 @@ export default function App() {
       pendingLegacyRef.current = null;
 
       try {
+        logAllLocalStorageKeys('login');
+        console.log('[Terranoova Migration Debug] Current migration flag:', readMigrationFlag());
+
         const cloudState = await loadCloudProfile(user.uid);
         if (!active) return;
+        console.log('[Terranoova Migration Debug] Cloud profile exists?:', Boolean(cloudState), cloudState);
 
         if (cloudState) {
-          // Cloud account already has data -> always prioritize cloud
+          // Cloud account already has data -> always prioritize cloud (do not overwrite unmigrated localStorage)
           setKtp(cloudState.ktp);
           setProgress(cloudState.progress);
           setHouse(cloudState.house);
           setIsOnboardingOpen(false);
-          saveKtp(cloudState.ktp);
-          savePassportProgress(cloudState.progress);
-          if (cloudState.house) saveHouse(cloudState.house);
-          markLegacyDataMigrated(user.uid);
+          if (!readMigrationFlag()) {
+            markLegacyDataMigrated(user.uid, 'cloud_loaded', cloudState.ktp.username);
+          }
           // If house upgrade timer finished while offline, sync the completed level once
           if (cloudState.house && cloudState.houseTimerCompleted) {
             void syncHouseToCloud(user.uid, cloudState.house).catch(() => {});
@@ -182,10 +188,14 @@ export default function App() {
           return;
         }
 
-        // Cloud account is empty -> check for unmigrated legacy localStorage data
-        if (!isLegacyDataMigrated()) {
+        // Cloud account is empty -> check localStorage BEFORE deciding to show Urus KTP
+        const alreadyMigrated = isLegacyDataMigrated(user.uid);
+        console.log('[Terranoova Migration Debug] isLegacyDataMigrated?:', alreadyMigrated);
+
+        if (!alreadyMigrated) {
           const legacy = readLegacyLocalBundle();
           if (legacy.hasAnyData && legacy.ktp) {
+            console.log('[Terranoova Migration Debug] Attempting auto-migration to Firestore for uid:', user.uid);
             const migrated = await createCloudProfileWithUsername({
               user,
               ktp: legacy.ktp,
@@ -193,9 +203,10 @@ export default function App() {
               initialHouse: legacy.house,
             });
             if (!active) return;
+            console.log('[Terranoova Migration Debug] Auto-migration result:', migrated);
 
             if (migrated.ok) {
-              markLegacyDataMigrated(user.uid);
+              markLegacyDataMigrated(user.uid, 'migrated', migrated.state.ktp.username);
               setKtp(migrated.state.ktp);
               setProgress(migrated.state.progress);
               setHouse(migrated.state.house);
@@ -204,18 +215,19 @@ export default function App() {
               return;
             }
 
-            // Old username is already taken or invalid -> keep legacy progress/house for onboarding
+            // Old username is already taken or invalid -> prefill old username/country/avatar and carry over gold/xp/stamps/house
             pendingLegacyRef.current = {
               progress: legacy.progress,
               house: legacy.house,
             };
             setOnboardingDefaults({
+              username: legacy.ktp.username,
               countryCode: legacy.ktp.countryCode,
               avatarId: legacy.ktp.avatarId,
               error:
                 migrated.reason === 'username_taken'
                   ? 'Username lama sudah dipakai, coba yang lain'
-                  : null,
+                  : 'Format username lama tidak valid. Gunakan 3–20 karakter huruf, angka, atau underscore.',
             });
             setKtp(null);
             setProgress(legacy.progress);
@@ -225,6 +237,7 @@ export default function App() {
           }
 
           if (legacy.hasAnyData) {
+            console.log('[Terranoova Migration Debug] Legacy progress/house found without KTP; carrying over to onboarding.');
             pendingLegacyRef.current = {
               progress: legacy.progress,
               house: legacy.house,
@@ -236,9 +249,10 @@ export default function App() {
 
         setKtp(null);
         setIsOnboardingOpen(true);
-      } catch {
+      } catch (err) {
         if (!active) return;
-        setNotice('Gagal memuat data akun dari server. Coba muat ulang.');
+        console.error('[Terranoova Migration Debug] Error saat memuat/migrasi akun:', err);
+        setNotice('Gagal memuat atau memindahkan data akun. Cek koneksi lalu muat ulang.');
         setIsOnboardingOpen(true);
       } finally {
         if (active) setProfileLoading(false);
@@ -343,7 +357,11 @@ export default function App() {
           return { ok: false, error: 'Akun sudah memiliki KTP.' };
         }
 
-        markLegacyDataMigrated(authUser.uid);
+        markLegacyDataMigrated(
+          authUser.uid,
+          legacy ? 'migrated' : 'new_ktp',
+          result.state.ktp.username,
+        );
         pendingLegacyRef.current = null;
 
         saveKtp(result.state.ktp);
@@ -353,7 +371,8 @@ export default function App() {
         setProgress(result.state.progress);
         setHouse(result.state.house);
         return { ok: true };
-      } catch {
+      } catch (err) {
+        console.error('[Terranoova Migration Debug] Gagal menyimpan KTP:', err);
         return { ok: false, error: 'Gagal menyimpan KTP ke server. Coba lagi.' };
       }
     },
@@ -929,6 +948,7 @@ export default function App() {
       {/* First-time KTP Onboarding Modal (shown after login if account has no KTP yet) */}
       <KtpOnboardingModal
         isOpen={isOnboardingOpen}
+        initialUsername={onboardingDefaults.username}
         initialCountryCode={onboardingDefaults.countryCode}
         initialAvatarId={onboardingDefaults.avatarId}
         initialError={onboardingDefaults.error}
