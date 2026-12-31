@@ -7,7 +7,7 @@ import {
   NPC_PHRASES,
   type NpcPhrase,
 } from '../data/cityLifeData';
-import { createTreeSprites } from '../utils/citySprites';
+import { createAllVehicleSprites, createTreeSprites } from '../utils/citySprites';
 
 // Hard performance caps
 const MAX_TREES = 80;
@@ -20,13 +20,9 @@ const MAX_BUILDING_POLYS = 2500;
 const EARTH_CIRCUMFERENCE_M = 40075016.686;
 const NPC_HEIGHT_M = 1.7;
 const NPC_VISUAL_SCALE = 1.4; // 1.4x visual readability boost (still smaller than houses)
-const VEHICLE_LANE_OFFSET_M = 1.8; // Strict 1.8m perpendicular lane offset in world meters
+const VEHICLE_LANE_OFFSET_M = 1.4; // Exact 1.4m perpendicular lane offset in world meters
 const TREE_BROADLEAF_HEIGHT_M = 6.0;
 const TREE_PALM_HEIGHT_M = 8.0;
-const CAR_LENGTH_M = 4.2;
-const CAR_WIDTH_M = 1.8;
-const MOTO_LENGTH_M = 2.0;
-const MOTO_WIDTH_M = 0.78;
 
 // Zoom visibility thresholds
 const MIN_TREE_ZOOM = 15;
@@ -35,21 +31,9 @@ const MIN_NPC_ZOOM = 16;
 const SCAN_MIN_ZOOM = 14.8;
 
 const CUSTOM_LAYER_ID = 'terranoova-city-life-3d';
+const VEHICLE_SOURCE_ID = 'terranoova-vehicles-source';
+const VEHICLE_LAYER_ID = 'terranoova-vehicles-layer';
 
-const CAR_COLORS: [number, number, number][] = [
-  [0.937, 0.267, 0.267], // #ef4444
-  [0.231, 0.510, 0.965], // #3b82f6
-  [0.961, 0.620, 0.043], // #f59e0b
-  [0.063, 0.725, 0.506], // #10b981
-  [0.024, 0.714, 0.831], // #06b6d4
-  [0.976, 0.451, 0.086], // #f97316
-  [0.955, 0.965, 0.980], // #f4f6fa
-  [0.545, 0.361, 0.965], // #8b5cf6
-];
-const MOTO_COLORS: [number, number, number][] = [
-  [0.925, 0.286, 0.600], // #ec4899
-  [0.078, 0.722, 0.651], // #14b8a6
-];
 const NPC_SHIRT_COLORS: [number, number, number][] = [
   [0.051, 0.580, 0.533], // #0d9488
   [0.882, 0.114, 0.282], // #e11d48
@@ -116,14 +100,14 @@ interface VehicleEntity {
   baseSpeed: number;
   speed: number;
   isMoto: boolean;
-  rgb: RGB;
+  spriteId: string;
   alpha: number;
   fadeState: 'in' | 'active' | 'out';
   stuckTime: number;
-  hasHeading: boolean;
+  hasBearing: boolean;
   lng: number;
   lat: number;
-  headingMercRad: number;
+  bearingDeg: number; // Compass degrees 0=N, 90=E, 180=S, 270=W
 }
 
 interface ActiveBubble {
@@ -966,7 +950,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       activeBubble = null;
       nextBubbleAt = performance.now() + 2600 + Math.random() * 2600;
 
-      // --- Spawn 10 Vehicles (8 cars + 2 motorcycles) strictly outside buildings on exact 1.8m lane ---
+      // --- Spawn 10 Vehicles (8 cars + 2 motorcycles) strictly outside buildings on exact 1.4m lane ---
       const vehRoads = pickSpreadRoadIndices(roads, vehiclePool, MAX_VEHICLES * 2, bounds, 4, 3);
       const nextVehicles: VehicleEntity[] = [];
 
@@ -983,9 +967,13 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           const dist = frac * seg.totalDist;
           const pos = sampleSegmentAtDist(seg, dist, exactLaneOffsetM, dir);
           if (!isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.6)) {
-            const pA = lngLatToMercator(pos.lng, pos.lat);
-            const pB = lngLatToMercator(pos.nextLng, pos.nextLat);
+            const dLng = (pos.nextLng - pos.lng) * Math.cos((pos.lat * Math.PI) / 180);
+            const dLat = pos.nextLat - pos.lat;
+            const bearingDeg = ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360;
             const baseSpeed = isMoto ? 10.5 + Math.random() * 2.5 : 7.5 + Math.random() * 2.5;
+            const spriteId = isMoto
+              ? `terranoova-moto-${nextVehicles.length % 2}`
+              : `terranoova-car-${nextVehicles.length % 8}`;
             nextVehicles.push({
               roadIdx,
               dist,
@@ -993,16 +981,14 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
               baseSpeed,
               speed: baseSpeed,
               isMoto,
-              rgb: isMoto
-                ? MOTO_COLORS[nextVehicles.length % MOTO_COLORS.length]
-                : CAR_COLORS[nextVehicles.length % CAR_COLORS.length],
+              spriteId,
               alpha: 1,
               fadeState: 'active',
               stuckTime: 0,
-              hasHeading: true,
+              hasBearing: true,
               lng: pos.lng,
               lat: pos.lat,
-              headingMercRad: Math.atan2(pB[1] - pA[1], pB[0] - pA[0]),
+              bearingDeg,
             });
             placed = true;
             break;
@@ -1303,7 +1289,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           v.alpha = 0;
           v.fadeState = 'in';
           v.stuckTime = 0;
-          v.hasHeading = false;
+          v.hasBearing = false;
           return;
         }
       }
@@ -1516,18 +1502,18 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           v.lng = pos.lng;
           v.lat = pos.lat;
 
-          const pA = lngLatToMercator(pos.lng, pos.lat);
-          const pB = lngLatToMercator(aheadPos.lng, aheadPos.lat);
-          const targetHeading = Math.atan2(pB[1] - pA[1], pB[0] - pA[0]);
+          // Compute exact compass bearing (0° = North, 90° = East, 180° = South, 270° = West)
+          const dLng = (aheadPos.lng - pos.lng) * Math.cos((pos.lat * Math.PI) / 180);
+          const dLat = aheadPos.lat - pos.lat;
+          const targetBearing = ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360;
 
-          if (!v.hasHeading) {
-            v.headingMercRad = targetHeading;
-            v.hasHeading = true;
+          if (!v.hasBearing) {
+            v.bearingDeg = targetBearing;
+            v.hasBearing = true;
           } else {
-            let delta = targetHeading - v.headingMercRad;
-            while (delta > Math.PI) delta -= Math.PI * 2;
-            while (delta < -Math.PI) delta += Math.PI * 2;
-            v.headingMercRad += delta * Math.min(1, dt * 9);
+            // Shortest angular wrap-around across 359° <-> 0°
+            const delta = ((targetBearing - v.bearingDeg + 540) % 360) - 180;
+            v.bearingDeg = (v.bearingDeg + delta * Math.min(1, dt * 10) + 360) % 360;
           }
         }
       }
@@ -1539,7 +1525,6 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       palmVerts.length = 0;
 
       const treeAlpha = smoothstep(MIN_TREE_ZOOM - 0.15, MIN_TREE_ZOOM + 0.25, zoom);
-      const vehicleAlpha = smoothstep(MIN_VEHICLE_ZOOM - 0.15, MIN_VEHICLE_ZOOM + 0.2, zoom);
       const npcAlpha = smoothstep(MIN_NPC_ZOOM - 0.15, MIN_NPC_ZOOM + 0.2, zoom);
       activeTreeAlpha = treeAlpha;
 
@@ -1570,46 +1555,6 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         }
       }
 
-      // Vehicles (3D boxes sitting strictly on ground z = 0..1.55m, depth-tested against buildings!)
-      if (vehicleAlpha > 0.01 && vehicles.length > 0) {
-        for (let i = 0; i < vehicles.length; i++) {
-          const v = vehicles[i];
-          const alpha = vehicleAlpha * v.alpha;
-          if (alpha <= 0.01) continue;
-
-          const [mx, my] = lngLatToMercator(v.lng, v.lat);
-          const mScale = mercatorScalePerMeter(v.lat);
-          const cosH = Math.cos(v.headingMercRad);
-          const sinH = Math.sin(v.headingMercRad);
-
-          if (v.isMoto) {
-            // Tight ground shadow
-            pushShadowQuad(colorVerts, mx, my, mScale, cosH, sinH, MOTO_LENGTH_M, MOTO_WIDTH_M * 0.88, 0.04, 0.24 * alpha);
-            // Slim bike body
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, MOTO_LENGTH_M, MOTO_WIDTH_M * 0.56, 0.08, 0.72, v.rgb, alpha);
-            // Rider torso
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.1, 0, 0.5, 0.48, 0.72, 1.32, [0.18, 0.24, 0.34], alpha);
-            // Helmet
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.05, 0, 0.36, 0.36, 1.32, 1.66, [0.97, 0.98, 1.0], alpha);
-          } else {
-            // Tight ground contact shadow
-            pushShadowQuad(colorVerts, mx, my, mScale, cosH, sinH, CAR_LENGTH_M, CAR_WIDTH_M, 0.04, 0.24 * alpha);
-            // Lower car body (4.2m × 1.8m)
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, CAR_LENGTH_M, CAR_WIDTH_M, 0.12, 0.86, v.rgb, alpha);
-            // Dark tinted windshield / cabin frame
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.18, 0, 2.25, 1.54, 0.86, 1.42, [0.20, 0.27, 0.36], alpha);
-            // Bright cabin roof
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.22, 0, 1.55, 1.42, 1.42, 1.54, [0.96, 0.97, 0.99], alpha);
-            // Front headlights
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, CAR_LENGTH_M * 0.5, -0.58, 0.16, 0.34, 0.45, 0.68, [1.0, 0.94, 0.55], alpha);
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, CAR_LENGTH_M * 0.5, 0.58, 0.16, 0.34, 0.45, 0.68, [1.0, 0.94, 0.55], alpha);
-            // Rear taillights
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -CAR_LENGTH_M * 0.5, -0.58, 0.14, 0.34, 0.48, 0.68, [0.95, 0.25, 0.37], alpha);
-            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -CAR_LENGTH_M * 0.5, 0.58, 0.14, 0.34, 0.48, 0.68, [0.95, 0.25, 0.37], alpha);
-          }
-        }
-      }
-
       // NPCs (3D stylized walking pedestrians, 1.7m * 1.4 = 2.38m height, depth-tested against buildings!)
       if (npcAlpha > 0.01 && npcs.length > 0) {
         for (let i = 0; i < npcs.length; i++) {
@@ -1619,23 +1564,53 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           const cosH = Math.cos(n.headingMercRad);
           const sinH = Math.sin(n.headingMercRad);
 
-          const h = NPC_HEIGHT_M * NPC_VISUAL_SCALE; // 2.38m visual height
+          const h = NPC_HEIGHT_M * NPC_VISUAL_SCALE;
           const swing = Math.sin(n.walkPhase) * 0.18;
           const bob = Math.abs(Math.sin(n.walkPhase)) * 0.08;
 
-          // Tight shadow directly under feet
           pushShadowQuad(colorVerts, mx, my, mScale, cosH, sinH, 0.65, 0.55, 0.03, 0.24 * npcAlpha);
-          // Left & right walking legs
           pushBox(colorVerts, mx, my, mScale, cosH, sinH, swing, -0.14, 0.24, 0.22, 0.0, h * 0.38, [0.16, 0.22, 0.30], npcAlpha);
           pushBox(colorVerts, mx, my, mScale, cosH, sinH, -swing, 0.14, 0.24, 0.22, 0.0, h * 0.38, [0.16, 0.22, 0.30], npcAlpha);
-          // Shirt torso
           pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, 0.42, 0.62, h * 0.38 + bob, h * 0.72 + bob, n.shirtRgb, npcAlpha);
-          // Skin head
           pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, 0.42, 0.42, h * 0.72 + bob, h * 0.91 + bob, [0.97, 0.84, 0.72], npcAlpha);
-          // Hair cap
           pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, 0.44, 0.44, h * 0.91 + bob, h + bob, n.hairRgb, npcAlpha);
         }
       }
+    };
+
+    const syncVehiclesGeoJSON = (zoom: number) => {
+      const source = map.getSource(VEHICLE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+      if (!source) return;
+
+      const vehicleAlpha = smoothstep(MIN_VEHICLE_ZOOM - 0.15, MIN_VEHICLE_ZOOM + 0.2, zoom);
+      if (vehicleAlpha <= 0.01 || vehicles.length === 0) {
+        source.setData({ type: 'FeatureCollection', features: [] });
+        return;
+      }
+
+      const features = [];
+      for (let i = 0; i < vehicles.length; i++) {
+        const v = vehicles[i];
+        const opacity = vehicleAlpha * v.alpha;
+        if (opacity <= 0.01) continue;
+        features.push({
+          type: 'Feature' as const,
+          geometry: {
+            type: 'Point' as const,
+            coordinates: [v.lng, v.lat],
+          },
+          properties: {
+            sprite: v.spriteId,
+            bearing: v.bearingDeg,
+            opacity,
+          },
+        });
+      }
+
+      source.setData({
+        type: 'FeatureCollection',
+        features,
+      });
     };
 
     const drawSpeechBubble = (x: number, y: number, phrase: NpcPhrase, alpha: number) => {
@@ -1737,7 +1712,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.disable(gl.CULL_FACE);
 
-        // 1. Draw 3D vehicles & 3D NPCs (single draw call!)
+        // 1. Draw 3D NPCs (single draw call!)
         if (colorProgram && colorBuffer && colorVerts.length > 0) {
           gl.useProgram(colorProgram);
           const uMatrix = gl.getUniformLocation(colorProgram, 'u_matrix');
@@ -1816,6 +1791,87 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       },
     };
 
+    const ensureVehicleSymbolLayerAttached = () => {
+      if (isDisposed || !map.isStyleLoaded()) return;
+
+      // Register crisp 2D top-down car & motorcycle sprites once per style
+      const sprites = createAllVehicleSprites();
+      for (const s of sprites) {
+        if (!map.hasImage(s.id)) {
+          try {
+            map.addImage(s.id, { width: s.width, height: s.height, data: s.data }, { pixelRatio: 1 });
+          } catch {
+            // ignore duplicate registration race
+          }
+        }
+      }
+
+      if (!map.getSource(VEHICLE_SOURCE_ID)) {
+        try {
+          map.addSource(VEHICLE_SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          });
+        } catch {
+          return;
+        }
+      }
+
+      if (!map.getLayer(VEHICLE_LAYER_ID)) {
+        // Place strictly ABOVE asphalt road layers and BELOW street labels & 3D buildings!
+        const layers = map.getStyle().layers ?? [];
+        const centerlineIdx = layers.findIndex((l) => l.id === 'terranoova-road-centerline');
+        const beforeLayer =
+          centerlineIdx !== -1 && centerlineIdx + 1 < layers.length
+            ? layers[centerlineIdx + 1]
+            : layers.find(
+                (l) =>
+                  l.id.startsWith('terranoova-buildings-') ||
+                  (l.type === 'fill-extrusion' && l.id.toLowerCase().includes('building')) ||
+                  (l.type === 'symbol' &&
+                    'source-layer' in l &&
+                    String(l['source-layer'] || '') === 'transportation_name'),
+              );
+
+        try {
+          map.addLayer(
+            {
+              id: VEHICLE_LAYER_ID,
+              type: 'symbol',
+              source: VEHICLE_SOURCE_ID,
+              minzoom: 15.3,
+              layout: {
+                'icon-image': ['get', 'sprite'],
+                'icon-rotate': ['get', 'bearing'],
+                'icon-rotation-alignment': 'map',
+                'icon-pitch-alignment': 'map',
+                'icon-anchor': 'center',
+                'icon-allow-overlap': true,
+                'icon-ignore-placement': true,
+                // Car body width inside 64px canvas = 44px -> equals 40% of residential asphalt width at every zoom!
+                // z14: 0.40*3/44=0.027 | z16: 0.40*8/44=0.073 | z18: 0.40*20/44=0.182 | z20: 0.40*44/44=0.400
+                'icon-size': [
+                  'interpolate',
+                  ['exponential', 2],
+                  ['zoom'],
+                  14, 0.027,
+                  16, 0.073,
+                  18, 0.182,
+                  20, 0.400,
+                ],
+              },
+              paint: {
+                'icon-opacity': ['get', 'opacity'],
+              },
+            },
+            beforeLayer?.id,
+          );
+        } catch {
+          // ignore if style is mid-reload
+        }
+      }
+    };
+
     const ensureCustomLayerAttached = () => {
       if (isDisposed || !map.isStyleLoaded()) return;
       if (map.getLayer(CUSTOM_LAYER_ID)) return;
@@ -1855,9 +1911,11 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       bubbleCtx.clearRect(0, 0, lastCanvasW, lastCanvasH);
 
       if (zoom >= SCAN_MIN_ZOOM) {
+        ensureVehicleSymbolLayerAttached();
         ensureCustomLayerAttached();
         updateSimulation(now, dt, zoom);
         rebuildMeshes(zoom);
+        syncVehiclesGeoJSON(zoom);
         map.triggerRepaint();
 
         // Render ONLY the active NPC speech bubble on the tiny 2D canvas overlay
@@ -1884,6 +1942,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         colorVerts.length = 0;
         broadleafVerts.length = 0;
         palmVerts.length = 0;
+        syncVehiclesGeoJSON(zoom);
         map.triggerRepaint();
       }
 
@@ -1903,6 +1962,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
     };
 
     const handleStyleReady = () => {
+      ensureVehicleSymbolLayerAttached();
       ensureCustomLayerAttached();
       scanViewportFeatures();
     };
@@ -1933,9 +1993,9 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       map.off('zoomend', scheduleScan);
       map.off('style.load', handleStyleReady);
       try {
-        if (map.getLayer(CUSTOM_LAYER_ID)) {
-          map.removeLayer(CUSTOM_LAYER_ID);
-        }
+        if (map.getLayer(VEHICLE_LAYER_ID)) map.removeLayer(VEHICLE_LAYER_ID);
+        if (map.getSource(VEHICLE_SOURCE_ID)) map.removeSource(VEHICLE_SOURCE_ID);
+        if (map.getLayer(CUSTOM_LAYER_ID)) map.removeLayer(CUSTOM_LAYER_ID);
       } catch {
         // Ignore if map was already removed
       }

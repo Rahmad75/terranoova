@@ -299,6 +299,8 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     (map.getLayer('terranoova-buildings-textured') ? 'terranoova-buildings-textured' : undefined) ||
     (map.getLayer('terranoova-buildings-roof') ? 'terranoova-buildings-roof' : undefined);
 
+  let lowestRoadLabelId: string | undefined;
+
   if (baseBuildingId) {
     const roadLabelIds: string[] = [];
     for (const layer of allLayers) {
@@ -322,6 +324,120 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
       } catch {
         // Ignore if layer was removed concurrently
       }
+    }
+    lowestRoadLabelId = roadLabelIds[0];
+  }
+
+  // Widened stylized asphalt roads (casing + #8a8f98 asphalt + thin dashed white centerline)
+  // Inserted ABOVE base map and BELOW street name labels and 3D buildings.
+  if (sourceId && !map.getLayer('terranoova-road-asphalt')) {
+    const insertBeforeRoads = lowestRoadLabelId ?? baseBuildingId;
+
+    const surfaceRoadFilter: maplibregl.FilterSpecification = [
+      'all',
+      ['!=', ['get', 'brunnel'], 'tunnel'],
+      ['match', ['get', 'class'], ['rail', 'transit', 'ferry', 'pier', 'aerialway', 'minor_construction', 'construction'], false, true],
+    ];
+
+    const centerLineFilter: maplibregl.FilterSpecification = [
+      'all',
+      ['!=', ['get', 'brunnel'], 'tunnel'],
+      ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential'], true, false],
+    ];
+
+    try {
+      // 1. Cream-white road edge casing
+      map.addLayer(
+        {
+          id: 'terranoova-road-casing',
+          type: 'line',
+          source: sourceId,
+          'source-layer': 'transportation',
+          minzoom: 13.5,
+          filter: surfaceRoadFilter,
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': '#f5efe4',
+            'line-width': [
+              'interpolate',
+              ['exponential', 2],
+              ['zoom'],
+              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 7, ['tertiary', 'residential'], 5, 2.5],
+              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 15, ['tertiary', 'residential'], 11, 5.5],
+              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 36, ['tertiary', 'residential'], 25, 13],
+              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 74, ['tertiary', 'residential'], 52, 26],
+            ],
+          },
+        },
+        insertBeforeRoads,
+      );
+
+      // 2. Warm gray asphalt (#8a8f98) — exact zoom-interpolated widths per road class
+      map.addLayer(
+        {
+          id: 'terranoova-road-asphalt',
+          type: 'line',
+          source: sourceId,
+          'source-layer': 'transportation',
+          minzoom: 13.5,
+          filter: surfaceRoadFilter,
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': '#8a8f98',
+            'line-width': [
+              'interpolate',
+              ['exponential', 2],
+              ['zoom'],
+              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 5, ['tertiary', 'residential'], 3, 1.5],
+              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 12, ['tertiary', 'residential'], 8, 4],
+              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 30, ['tertiary', 'residential'], 20, 10],
+              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 64, ['tertiary', 'residential'], 44, 22],
+            ],
+          },
+        },
+        insertBeforeRoads,
+      );
+
+      // 3. Thin dashed white centerline
+      map.addLayer(
+        {
+          id: 'terranoova-road-centerline',
+          type: 'line',
+          source: sourceId,
+          'source-layer': 'transportation',
+          minzoom: 15.5,
+          filter: centerLineFilter,
+          layout: {
+            'line-cap': 'butt',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': 'rgba(255, 255, 255, 0.88)',
+            'line-dasharray': [2.2, 2.2],
+            'line-width': [
+              'interpolate',
+              ['exponential', 2],
+              ['zoom'],
+              15.5, 0.8,
+              18, 1.6,
+              20, 2.6,
+            ],
+          },
+        },
+        insertBeforeRoads,
+      );
+      // Ensure vehicle sprite layer always stays above asphalt and below street labels & 3D buildings
+      if (map.getLayer('terranoova-vehicles-layer')) {
+        map.moveLayer('terranoova-vehicles-layer', insertBeforeRoads);
+      }
+    } catch {
+      // Ignore if style rejects road overlay layers
     }
   }
 }
