@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
   CheckCircle2,
+  ChevronRight,
   Clock,
   GraduationCap,
   Home,
@@ -10,6 +11,7 @@ import {
   Lock,
   Sparkles,
   TrendingUp,
+  Truck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -45,6 +47,8 @@ interface JobsSheetProps {
   onStartShift: (offer: CalculatedJobOffer) => Promise<void>;
   onClaimShift: (shiftId: string) => Promise<void>;
   onRequestKtp: () => void;
+  onOpenExpedition?: () => void;
+  hasActiveExpedition?: boolean;
 }
 
 export function JobsSheet({
@@ -61,6 +65,8 @@ export function JobsSheet({
   onStartShift,
   onClaimShift,
   onRequestKtp,
+  onOpenExpedition,
+  hasActiveExpedition = false,
 }: JobsSheetProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [startingJobId, setStartingJobId] = useState<JobId | null>(null);
@@ -252,6 +258,34 @@ export function JobsSheet({
                     : ''}
                 </span>
               </p>
+
+              {onOpenExpedition && (
+                <button
+                  type="button"
+                  onClick={onOpenExpedition}
+                  className="mt-2.5 w-full rounded-2xl bg-gradient-to-r from-orange-50 to-amber-50 hover:from-orange-100/90 hover:to-amber-100/90 border border-orange-200/90 px-3 py-2.5 flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-orange-500 to-red-600 text-white flex items-center justify-center shrink-0">
+                      <Truck className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-extrabold text-slate-900 flex items-center gap-1.5">
+                        <span>Ekspedisi</span>
+                        {hasActiveExpedition && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-orange-600 text-white text-[9.5px] font-bold leading-none">
+                            Aktif
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-[10.5px] font-semibold text-orange-800/90 truncate">
+                        Profesi khusus · order logistik peta asli
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4.5 h-4.5 text-orange-600 shrink-0" />
+                </button>
+              )}
             </div>
 
             {/* Active Shift Card */}

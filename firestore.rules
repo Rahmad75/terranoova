@@ -158,6 +158,57 @@ service cloud.firestore {
         && (!('chat' in st.cooldowns) || (st.cooldowns.chat is number && st.cooldowns.chat >= 0));
     }
 
+    function isValidExpedition(ex) {
+      return ex == null || (
+        ex is map
+        && ex.keys().hasAll([
+          'cargo',
+          'fromCity',
+          'toCity',
+          'emptyKm',
+          'deliveryKm',
+          'payment',
+          'cost',
+          'net',
+          'vehicle',
+          'startedAt',
+          'durationSec',
+          'route'
+        ])
+        && ex.keys().hasOnly([
+          'orderId',
+          'cargo',
+          'fromCity',
+          'toCity',
+          'emptyKm',
+          'deliveryKm',
+          'payment',
+          'cost',
+          'net',
+          'vehicle',
+          'isRental',
+          'startedAt',
+          'durationSec',
+          'route'
+        ])
+        && (!('orderId' in ex) || (ex.orderId is string && ex.orderId.size() <= 120))
+        && ex.cargo is string && ex.cargo.size() >= 1 && ex.cargo.size() <= 80
+        && ex.fromCity is string && ex.fromCity.size() >= 1 && ex.fromCity.size() <= 100
+        && ex.toCity is string && ex.toCity.size() >= 1 && ex.toCity.size() <= 100
+        && ex.emptyKm is number && ex.emptyKm >= 0 && ex.emptyKm <= 50000
+        && ex.deliveryKm is number && ex.deliveryKm > 0 && ex.deliveryKm <= 50000
+        && ex.payment is number && ex.payment >= 0 && ex.payment <= 1000000000000
+        && ex.cost is number && ex.cost >= 0 && ex.cost <= 1000000000000
+        && ex.net is number && ex.net >= -1000000000000 && ex.net <= 1000000000000
+        && ex.vehicle is string && ex.vehicle in ['pickup', 'engkel', 'besar', 'trailer']
+        && (!('isRental' in ex) || ex.isRental is bool)
+        && ex.startedAt is number && ex.startedAt >= 0
+        && ex.durationSec is number && ex.durationSec >= 10 && ex.durationSec <= 604800
+        && ex.route is list && ex.route.size() >= 2 && ex.route.size() <= 200
+        && isValidHousePoint(ex.route[0])
+      );
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -207,6 +258,9 @@ service cloud.firestore {
           'almamater',
           'titleVisibility',
           'status',
+          'expeditionVehicle',
+          'expeditionTotalOrders',
+          'expedition',
           'createdAt',
           'updatedAt'
         ])
@@ -240,6 +294,9 @@ service cloud.firestore {
         && (!('almamater' in data) || (data.almamater == null || (data.almamater is string && data.almamater.size() >= 1 && data.almamater.size() <= 120)))
         && (!('titleVisibility' in data) || isValidTitleVisibility(data.titleVisibility))
         && (!('status' in data) || isValidStatus(data.status))
+        && (!('expeditionVehicle' in data) || (data.expeditionVehicle == null || (data.expeditionVehicle is string && data.expeditionVehicle in ['pickup', 'engkel', 'besar', 'trailer'])))
+        && (!('expeditionTotalOrders' in data) || (data.expeditionTotalOrders is int && data.expeditionTotalOrders >= 0 && data.expeditionTotalOrders <= 1000000))
+        && (!('expedition' in data) || isValidExpedition(data.expedition))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -370,8 +427,16 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['titleVisibility', 'updatedAt'])
           // Action: Initialize/decay/refill player status (energy, health, social, lastAt, cooldowns)
           || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          // Action: Buy Ekspedisi vehicle
+          || incoming().diff(existing()).affectedKeys().hasOnly(['expeditionVehicle', 'walletAmount', 'updatedAt'])
+          // Action: Start Ekspedisi order
+          || incoming().diff(existing()).affectedKeys().hasOnly(['expedition', 'updatedAt'])
+          // Action: Complete Ekspedisi order (net pay, total orders, optional energy -10, clear trip)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['expedition', 'expeditionTotalOrders', 'walletCurrency', 'walletAmount', 'status', 'updatedAt'])
+          // Action: Cancel Ekspedisi order (10% penalty, clear trip)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['expedition', 'walletAmount', 'updatedAt'])
           // Action: Safe per-field cloud + local backfill merge on login
-          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'updatedAt'])
         );
 
       allow delete: if false;

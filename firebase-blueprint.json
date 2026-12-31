@@ -148,6 +148,19 @@
           "type": "object",
           "description": "Optional player vital status: { energy, health, social, lastAt, cooldowns } (each stat 0..100, lastAt epoch ms, cooldowns map of actionId to readyAt epoch ms)."
         },
+        "expeditionVehicle": {
+          "type": "string",
+          "enum": ["pickup", "engkel", "besar", "trailer"],
+          "description": "Highest owned Ekspedisi vehicle (null if renting Pickup per order)."
+        },
+        "expeditionTotalOrders": {
+          "type": "integer",
+          "description": "Total completed Ekspedisi orders (determines Lv.1..Lv.10)."
+        },
+        "expedition": {
+          "type": "object",
+          "description": "Active Ekspedisi trip: { cargo, fromCity, toCity, emptyKm, deliveryKm, payment, cost, net, vehicle, isRental, startedAt, durationSec, route } or null."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

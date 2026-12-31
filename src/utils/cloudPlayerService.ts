@@ -66,6 +66,7 @@ import {
 import {
   applyStatusActionReward,
   applyStatusDecay,
+  clampStatusValue,
   createInitialPlayerStatus,
   getActionCooldownRemainingMs,
   sanitizePlayerStatus,
@@ -73,6 +74,15 @@ import {
   type PlayerStatus,
   type StatusActionId,
 } from '../data/status';
+import {
+  EXPEDITION_CANCEL_PENALTY_RATE,
+  EXPEDITION_ENERGY_COST,
+  getExpeditionVehicleCostLocal,
+  sanitizeActiveExpedition,
+  sanitizeExpeditionVehicle,
+  type ActiveExpedition,
+  type ExpeditionVehicleId,
+} from '../data/expedition';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -181,8 +191,17 @@ export interface CloudUserDoc {
   almamater?: string | null;
   titleVisibility?: TitleVisibility;
   status?: PlayerStatus;
+  expeditionVehicle?: ExpeditionVehicleId | null;
+  expeditionTotalOrders?: number;
+  expedition?: ActiveExpedition | null;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface ExpeditionPlayerState {
+  vehicle: ExpeditionVehicleId | null;
+  totalOrders: number;
+  activeTrip: ActiveExpedition | null;
 }
 
 export interface WorkState {
@@ -202,6 +221,7 @@ export interface HydratedPlayerState {
   titleVisibility: TitleVisibility;
   status: PlayerStatus;
   statusNeedsInit?: boolean;
+  expedition: ExpeditionPlayerState;
   houseTimerCompleted?: boolean;
 }
 
@@ -515,6 +535,13 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
   const nowMs = Date.now();
   const parsedStatus = sanitizePlayerStatus(docData.status, nowMs);
   const decayedStatus = applyStatusDecay(parsedStatus.status, nowMs);
+  const expeditionVehicle = sanitizeExpeditionVehicle(docData.expeditionVehicle);
+  const expeditionTotalOrders =
+    typeof docData.expeditionTotalOrders === 'number' &&
+    Number.isFinite(docData.expeditionTotalOrders)
+      ? Math.max(0, Math.floor(docData.expeditionTotalOrders))
+      : 0;
+  const activeExpedition = sanitizeActiveExpedition(docData.expedition);
 
   return {
     ktp: {
@@ -543,6 +570,11 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
     titleVisibility: sanitizeTitleVisibility(docData.titleVisibility),
     status: decayedStatus.status,
     statusNeedsInit: parsedStatus.isMissing || decayedStatus.changed,
+    expedition: {
+      vehicle: expeditionVehicle,
+      totalOrders: expeditionTotalOrders,
+      activeTrip: activeExpedition,
+    },
     houseTimerCompleted,
   };
 }
@@ -891,6 +923,11 @@ export async function createCloudProfileWithUsername(params: {
         titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
         status: createInitialPlayerStatus(Date.now()),
         statusNeedsInit: false,
+        expedition: {
+          vehicle: null,
+          totalOrders: 0,
+          activeTrip: null,
+        },
       },
     };
   } catch (error) {
@@ -1087,6 +1124,7 @@ export function mergeCloudAndLocalState(
       titleVisibility: cloudState.titleVisibility,
       status: cloudState.status,
       statusNeedsInit: cloudState.statusNeedsInit,
+      expedition: cloudState.expedition,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -1780,6 +1818,272 @@ export async function performStatusActionInCloud(
         ok: true,
         status: nextStatus,
         actionId,
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type BuyExpeditionVehicleResult =
+  | { ok: true; vehicle: ExpeditionVehicleId; walletAmount: number; costPaid: number; walletCurrency: string }
+  | {
+      ok: false;
+      reason: 'already_owned' | 'insufficient_funds' | 'no_profile';
+      shortage?: number;
+      walletAmount?: number;
+      walletCurrency?: string;
+    };
+
+export async function buyExpeditionVehicleInCloud(
+  uid: string,
+  vehicleId: ExpeditionVehicleId,
+  fallbackCountryCode: string,
+): Promise<BuyExpeditionVehicleResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+
+      const currentVehicle = sanitizeExpeditionVehicle(data.expeditionVehicle);
+      if (currentVehicle === vehicleId) {
+        return { ok: false, reason: 'already_owned' } as const;
+      }
+
+      const countryCode = data.citizenshipCode || fallbackCountryCode;
+      const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, Math.round(data.walletAmount))
+          : 0;
+      const costPaid = getExpeditionVehicleCostLocal(vehicleId, walletCurrency);
+
+      if (currentWallet < costPaid) {
+        return {
+          ok: false,
+          reason: 'insufficient_funds',
+          shortage: costPaid - currentWallet,
+          walletAmount: currentWallet,
+          walletCurrency,
+        } as const;
+      }
+
+      const newWalletAmount = clamp(currentWallet - costPaid, 0, 1000000000000);
+      tx.set(
+        userRef,
+        {
+          expeditionVehicle: vehicleId,
+          walletAmount: newWalletAmount,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        vehicle: vehicleId,
+        walletAmount: newWalletAmount,
+        costPaid,
+        walletCurrency,
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type StartExpeditionResult =
+  | { ok: true; trip: ActiveExpedition }
+  | { ok: false; reason: 'trip_active' | 'house_required' | 'no_profile'; existingTrip?: ActiveExpedition };
+
+export async function startExpeditionInCloud(
+  uid: string,
+  trip: ActiveExpedition,
+): Promise<StartExpeditionResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  const sanitizedTrip: ActiveExpedition = {
+    ...(trip.orderId ? { orderId: truncate(trip.orderId, 120, `exp-${Date.now()}`) } : {}),
+    cargo: truncate(trip.cargo, 80, 'Paket'),
+    fromCity: truncate(trip.fromCity, 100, '-'),
+    toCity: truncate(trip.toCity, 100, '-'),
+    emptyKm: clamp(Number.isFinite(trip.emptyKm) ? trip.emptyKm : 0, 0, 50000),
+    deliveryKm: clamp(Number.isFinite(trip.deliveryKm) ? trip.deliveryKm : 1, 0.1, 50000),
+    payment: clamp(Math.round(Number.isFinite(trip.payment) ? trip.payment : 0), 0, 1000000000000),
+    cost: clamp(Math.round(Number.isFinite(trip.cost) ? trip.cost : 0), 0, 1000000000000),
+    net: clamp(Math.round(Number.isFinite(trip.net) ? trip.net : 0), -1000000000000, 1000000000000),
+    vehicle: trip.vehicle,
+    isRental: Boolean(trip.isRental),
+    startedAt: Math.floor(Math.max(0, trip.startedAt)),
+    durationSec: clamp(Math.round(Number.isFinite(trip.durationSec) ? trip.durationSec : 15), 10, 604800),
+    route: trip.route.slice(0, 200).map((pt) => ({
+      lng: clamp(Number(pt.lng), -180, 180),
+      lat: clamp(Number(pt.lat), -90, 90),
+    })),
+  };
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+
+      const hasHouse = Boolean(data.firstHouse && isValidCloudHouseDoc(data.firstHouse));
+      if (!hasHouse) return { ok: false, reason: 'house_required' } as const;
+
+      const existing = sanitizeActiveExpedition(data.expedition);
+      if (existing) {
+        return { ok: false, reason: 'trip_active', existingTrip: existing } as const;
+      }
+
+      tx.set(
+        userRef,
+        {
+          expedition: sanitizedTrip,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return { ok: true, trip: sanitizedTrip } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type CompleteExpeditionResult =
+  | {
+      ok: true;
+      netPaid: number;
+      walletCurrency: string;
+      walletAmount: number;
+      totalOrders: number;
+      status?: PlayerStatus;
+    }
+  | { ok: false; reason: 'no_active_trip' | 'not_finished' | 'no_profile'; remainingMs?: number };
+
+export async function completeExpeditionInCloud(
+  uid: string,
+  fallbackCountryCode: string,
+): Promise<CompleteExpeditionResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+
+      const existing = sanitizeActiveExpedition(data.expedition);
+      if (!existing) return { ok: false, reason: 'no_active_trip' } as const;
+
+      const nowMs = Date.now();
+      const endsAt = existing.startedAt + existing.durationSec * 1000;
+      if (nowMs < endsAt) {
+        return { ok: false, reason: 'not_finished', remainingMs: endsAt - nowMs } as const;
+      }
+
+      const countryCode = data.citizenshipCode || fallbackCountryCode;
+      const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, Math.round(data.walletAmount))
+          : 0;
+      const newWalletAmount = clamp(currentWallet + existing.net, 0, 1000000000000);
+
+      const currentOrders =
+        typeof data.expeditionTotalOrders === 'number' && Number.isFinite(data.expeditionTotalOrders)
+          ? Math.max(0, Math.floor(data.expeditionTotalOrders))
+          : 0;
+      const newTotalOrders = currentOrders + 1;
+
+      const patch: Record<string, unknown> = {
+        expedition: null,
+        expeditionTotalOrders: newTotalOrders,
+        walletCurrency,
+        walletAmount: newWalletAmount,
+        updatedAt: serverTimestamp(),
+      };
+
+      let nextStatus: PlayerStatus | undefined;
+      if (data.status && typeof data.status === 'object') {
+        const parsed = sanitizePlayerStatus(data.status, nowMs);
+        const decayed = applyStatusDecay(parsed.status, nowMs).status;
+        nextStatus = {
+          ...decayed,
+          energy: clampStatusValue(decayed.energy - EXPEDITION_ENERGY_COST),
+          lastAt: nowMs,
+        };
+        patch.status = nextStatus;
+      }
+
+      tx.set(userRef, patch, { merge: true });
+
+      return {
+        ok: true,
+        netPaid: existing.net,
+        walletCurrency,
+        walletAmount: newWalletAmount,
+        totalOrders: newTotalOrders,
+        ...(nextStatus ? { status: nextStatus } : {}),
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type CancelExpeditionResult =
+  | { ok: true; penaltyPaid: number; walletAmount: number; walletCurrency: string }
+  | { ok: false; reason: 'no_active_trip' | 'no_profile' };
+
+export async function cancelExpeditionInCloud(
+  uid: string,
+  fallbackCountryCode: string,
+): Promise<CancelExpeditionResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+
+      const existing = sanitizeActiveExpedition(data.expedition);
+      if (!existing) return { ok: false, reason: 'no_active_trip' } as const;
+
+      const countryCode = data.citizenshipCode || fallbackCountryCode;
+      const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, Math.round(data.walletAmount))
+          : 0;
+      const penaltyPaid = Math.max(0, Math.round(existing.payment * EXPEDITION_CANCEL_PENALTY_RATE));
+      const newWalletAmount = clamp(currentWallet - penaltyPaid, 0, 1000000000000);
+
+      tx.set(
+        userRef,
+        {
+          expedition: null,
+          walletAmount: newWalletAmount,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        penaltyPaid,
+        walletAmount: newWalletAmount,
+        walletCurrency,
       } as const;
     });
   } catch (error) {

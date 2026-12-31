@@ -4,6 +4,8 @@ import { Compass, Minus, Mountain, Plus, RotateCcw } from 'lucide-react';
 import type { Country } from '../data/countries';
 import { createFacadePatternImageData } from '../utils/citySprites';
 import { CityLifeLayer } from './CityLifeLayer';
+import { ExpeditionMapLayer } from './ExpeditionMapLayer';
+import type { ActiveExpedition } from '../data/expedition';
 
 import { getHouseLevelDef } from '../data/houseLevels';
 import { resolveTappedBuildingArea } from '../utils/buildingAreaStitcher';
@@ -95,6 +97,9 @@ interface WorldMapProps {
   onHouseLabelTap?: () => void;
   onOtherHouseTap?: (house: PublicHouse) => void;
   onMapReady?: (map: maplibregl.Map | null) => void;
+  expeditionTrip?: ActiveExpedition | null;
+  isFollowingTruck?: boolean;
+  onAutoUnfollowTruck?: () => void;
 }
 
 function findFirstSymbolLayerId(map: maplibregl.Map): string | undefined {
@@ -752,6 +757,9 @@ export function WorldMap({
   onHouseLabelTap,
   onOtherHouseTap,
   onMapReady,
+  expeditionTrip = null,
+  isFollowingTruck = false,
+  onAutoUnfollowTruck,
 }: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -2204,6 +2212,13 @@ export function WorldMap({
         map={mapInstance}
         selectedCountry={selectedCountry}
         playerHouseScene={houseScene}
+      />
+      <ExpeditionMapLayer
+        map={mapInstance}
+        trip={expeditionTrip}
+        username={ktpUsername || 'Player'}
+        isFollowing={isFollowingTruck}
+        onAutoUnfollow={() => onAutoUnfollowTruck?.()}
       />
 
       {/* Right-side floating map controls */}

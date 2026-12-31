@@ -11,6 +11,8 @@ import {
 } from './components/BuildingClaimPopup';
 import { ChatDrawer } from './components/ChatDrawer';
 import { CountryInfoPanel } from './components/CountryInfoPanel';
+import { ExpeditionHud } from './components/ExpeditionHud';
+import { ExpeditionSheet } from './components/ExpeditionSheet';
 import { GajikuSheet } from './components/GajikuSheet';
 import { GelarSheet } from './components/GelarSheet';
 import { HouseMarkerPopup } from './components/HouseMapLinks';
@@ -69,10 +71,22 @@ import {
   type PlayerStatus,
   type StatusActionId,
 } from './data/status';
+import {
+  EXPEDITION_VEHICLES,
+  formatSignedWalletAmount,
+  getExpeditionLevelFromOrders,
+  resolveExpeditionRoute,
+  type ActiveExpedition,
+  type ExpeditionOrder,
+  type ExpeditionVehicleId,
+} from './data/expedition';
 import { auth } from './firebase';
 import {
+  buyExpeditionVehicleInCloud,
+  cancelExpeditionInCloud,
   claimDiplomaInCloud,
   claimJobShiftInCloud,
+  completeExpeditionInCloud,
   createCloudProfileWithUsername,
   enrollStudyInCloud,
   findMatchingPublicHouse,
@@ -91,6 +105,7 @@ import {
   safeMergeUserToCloud,
   savePlayerStatusInCloud,
   saveTitleVisibilityInCloud,
+  startExpeditionInCloud,
   startJobShiftInCloud,
   submitLessonPointsInCloud,
   syncHouseToCloud,
@@ -168,6 +183,10 @@ export default function App() {
   const [titleVisibility, setTitleVisibility] = useState<TitleVisibility>(DEFAULT_TITLE_VISIBILITY);
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>(DEFAULT_PLAYER_STATUS);
   const [focusStatusTrigger, setFocusStatusTrigger] = useState(0);
+  const [expeditionVehicle, setExpeditionVehicle] = useState<ExpeditionVehicleId | null>(null);
+  const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
+  const [activeExpedition, setActiveExpedition] = useState<ActiveExpedition | null>(null);
+  const [isFollowingTruck, setIsFollowingTruck] = useState(false);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -177,6 +196,7 @@ export default function App() {
   const [isWorldSheetOpen, setIsWorldSheetOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isJobsOpen, setIsJobsOpen] = useState(false);
+  const [isExpeditionOpen, setIsExpeditionOpen] = useState(false);
   const [isGajikuOpen, setIsGajikuOpen] = useState(false);
   const [isBelajarOpen, setIsBelajarOpen] = useState(false);
   const [isGelarOpen, setIsGelarOpen] = useState(false);
@@ -227,6 +247,10 @@ export default function App() {
         setTitleVisibility(DEFAULT_TITLE_VISIBILITY);
         setPlayerStatus(DEFAULT_PLAYER_STATUS);
         setFocusStatusTrigger(0);
+        setExpeditionVehicle(null);
+        setExpeditionTotalOrders(0);
+        setActiveExpedition(null);
+        setIsFollowingTruck(false);
         setIsOnboardingOpen(false);
         setOnboardingDefaults({});
         pendingLegacyRef.current = null;
@@ -235,6 +259,7 @@ export default function App() {
         setIsWorldSheetOpen(false);
         setIsProfileOpen(false);
         setIsJobsOpen(false);
+        setIsExpeditionOpen(false);
         setIsGajikuOpen(false);
         setIsBelajarOpen(false);
         setIsGelarOpen(false);
@@ -303,6 +328,9 @@ export default function App() {
           setEducation(finalState.education);
           setTitleVisibility(finalState.titleVisibility);
           setPlayerStatus(finalState.status);
+          setExpeditionVehicle(finalState.expedition.vehicle);
+          setExpeditionTotalOrders(finalState.expedition.totalOrders);
+          setActiveExpedition(finalState.expedition.activeTrip);
           setIsOnboardingOpen(false);
           if (!flag) {
             markLegacyDataMigrated(user.uid, 'cloud_loaded', finalState.ktp.username);
@@ -364,6 +392,9 @@ export default function App() {
               setEducation(migrated.state.education);
               setTitleVisibility(migrated.state.titleVisibility);
               setPlayerStatus(migrated.state.status);
+              setExpeditionVehicle(migrated.state.expedition.vehicle);
+              setExpeditionTotalOrders(migrated.state.expedition.totalOrders);
+              setActiveExpedition(migrated.state.expedition.activeTrip);
               setIsOnboardingOpen(false);
               if (migrated.state.house) {
                 void syncPublicHouseToCloud(
@@ -526,6 +557,9 @@ export default function App() {
             setEducation(existing.education);
             setTitleVisibility(existing.titleVisibility);
             setPlayerStatus(existing.status);
+            setExpeditionVehicle(existing.expedition.vehicle);
+            setExpeditionTotalOrders(existing.expedition.totalOrders);
+            setActiveExpedition(existing.expedition.activeTrip);
             markLegacyDataMigrated(authUser.uid);
             pendingLegacyRef.current = null;
             return { ok: true };
@@ -581,9 +615,11 @@ export default function App() {
     try {
       setIsProfileOpen(false);
       setIsJobsOpen(false);
+      setIsExpeditionOpen(false);
       setIsGajikuOpen(false);
       setIsBelajarOpen(false);
       setIsGelarOpen(false);
+      setIsFollowingTruck(false);
       await signOut(auth);
     } catch {
       setNotice('Gagal keluar dari akun. Coba lagi.');
@@ -594,6 +630,7 @@ export default function App() {
     setIsChatOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsExpeditionOpen(false);
     setIsGajikuOpen(false);
     setIsBelajarOpen(false);
     setIsGelarOpen(false);
@@ -608,6 +645,7 @@ export default function App() {
       setIsChatOpen(false);
       setIsProfileOpen(false);
       setIsJobsOpen(false);
+      setIsExpeditionOpen(false);
       setIsGajikuOpen(false);
       setIsBelajarOpen(false);
       setIsGelarOpen(false);
@@ -626,6 +664,7 @@ export default function App() {
       setIsWorldSheetOpen(false);
       setIsProfileOpen(false);
       setIsJobsOpen(false);
+      setIsExpeditionOpen(false);
       setIsGajikuOpen(false);
       setIsBelajarOpen(false);
       setIsGelarOpen(false);
@@ -1015,6 +1054,7 @@ export default function App() {
     setIsChatOpen(false);
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
+    setIsExpeditionOpen(false);
     setIsGajikuOpen(false);
     setIsBelajarOpen(false);
     setIsGelarOpen(false);
@@ -1025,11 +1065,26 @@ export default function App() {
     setIsJobsOpen(true);
   }, [clearBuildingPopup]);
 
+  const handleOpenExpedition = useCallback(() => {
+    setIsChatOpen(false);
+    setIsWorldSheetOpen(false);
+    setIsProfileOpen(false);
+    setIsJobsOpen(false);
+    setIsGajikuOpen(false);
+    setIsBelajarOpen(false);
+    setIsGelarOpen(false);
+    setIsHouseOpen(false);
+    setIsCountryPanelOpen(false);
+    clearBuildingPopup();
+    setIsExpeditionOpen(true);
+  }, [clearBuildingPopup]);
+
   const handleOpenGajiku = useCallback(() => {
     setIsChatOpen(false);
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsExpeditionOpen(false);
     setIsBelajarOpen(false);
     setIsGelarOpen(false);
     setIsHouseOpen(false);
@@ -1044,6 +1099,7 @@ export default function App() {
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsExpeditionOpen(false);
     setIsGajikuOpen(false);
     setIsGelarOpen(false);
     setIsHouseOpen(false);
@@ -1058,6 +1114,7 @@ export default function App() {
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsExpeditionOpen(false);
     setIsGajikuOpen(false);
     setIsBelajarOpen(false);
     setIsHouseOpen(false);
@@ -1353,6 +1410,144 @@ export default function App() {
     [authUser, ktp],
   );
 
+  const handleBuyExpeditionVehicle = useCallback(
+    async (vehicleId: ExpeditionVehicleId) => {
+      if (!authUser || !ktp) return;
+      try {
+        const res = await buyExpeditionVehicleInCloud(authUser.uid, vehicleId, ktp.countryCode);
+        if (!res.ok) {
+          if (res.reason === 'already_owned') {
+            setNotice('Kendaraan ini sudah kamu miliki.');
+          } else if (res.reason === 'insufficient_funds') {
+            const cur = res.walletCurrency || walletCurrency || getCountryCurrencyCode(ktp.countryCode);
+            setNotice(`Saldo kurang ${formatWalletAmount(res.shortage ?? 0, cur)}.`);
+          }
+          return;
+        }
+        setExpeditionVehicle(res.vehicle);
+        setWalletCurrency(res.walletCurrency);
+        setWalletAmount(res.walletAmount);
+        setNotice(`${EXPEDITION_VEHICLES[res.vehicle].name} berhasil dibeli!`);
+      } catch {
+        setNotice('Gagal membeli kendaraan. Coba lagi sebentar.');
+      }
+    },
+    [authUser, ktp, walletCurrency],
+  );
+
+  const handleTakeExpeditionOrder = useCallback(
+    async (order: ExpeditionOrder): Promise<boolean> => {
+      if (!authUser || !ktp || !house) {
+        setNotice('Buat KTP dan klaim rumah dulu sebelum mengambil order.');
+        return false;
+      }
+      if (activeExpedition) {
+        setNotice('Selesaikan atau batalkan perjalanan yang sedang aktif dulu.');
+        return false;
+      }
+      const cur = walletCurrency || getCountryCurrencyCode(ktp.countryCode);
+      try {
+        const resolved = await resolveExpeditionRoute({
+          order,
+          garageLng: house.lng,
+          garageLat: house.lat,
+          currencyCode: cur,
+        });
+        const newTrip: ActiveExpedition = {
+          orderId: order.orderId,
+          cargo: order.cargo,
+          fromCity: order.fromCity,
+          toCity: order.toCity,
+          emptyKm: resolved.emptyKm,
+          deliveryKm: resolved.deliveryKm,
+          payment: resolved.payment,
+          cost: resolved.cost,
+          net: resolved.net,
+          vehicle: order.vehicle,
+          isRental: order.isRental,
+          startedAt: Date.now(),
+          durationSec: resolved.durationSec,
+          route: resolved.route,
+        };
+        const res = await startExpeditionInCloud(authUser.uid, newTrip);
+        if (!res.ok) {
+          if (res.reason === 'trip_active' && res.existingTrip) {
+            setActiveExpedition(res.existingTrip);
+            setNotice('Kamu masih memiliki perjalanan Ekspedisi aktif.');
+          } else if (res.reason === 'house_required') {
+            setNotice('Klaim rumah dulu sebagai garasi Ekspedisi.');
+          }
+          return false;
+        }
+        setActiveExpedition(res.trip);
+        setIsExpeditionOpen(false);
+        setIsFollowingTruck(true);
+        setNotice(
+          resolved.usedFallback
+            ? `Order ${order.cargo} dimulai (rute lurus cadangan).`
+            : `Order ${order.cargo} menuju ${order.toCity} dimulai!`,
+        );
+        return true;
+      } catch {
+        setNotice('Gagal memulai perjalanan Ekspedisi. Coba lagi.');
+        return false;
+      }
+    },
+    [authUser, ktp, house, activeExpedition, walletCurrency],
+  );
+
+  const handleCompleteExpedition = useCallback(async () => {
+    if (!authUser || !ktp) return;
+    try {
+      const res = await completeExpeditionInCloud(authUser.uid, ktp.countryCode);
+      if (!res.ok) {
+        if (res.reason === 'no_active_trip') {
+          setActiveExpedition(null);
+          setIsFollowingTruck(false);
+          setNotice('Order ini sudah selesai sebelumnya.');
+        } else if (res.reason === 'not_finished') {
+          setNotice('Truk belum tiba di kota tujuan.');
+        }
+        return;
+      }
+      setActiveExpedition(null);
+      setIsFollowingTruck(false);
+      setWalletCurrency(res.walletCurrency);
+      setWalletAmount(res.walletAmount);
+      setExpeditionTotalOrders(res.totalOrders);
+      if (res.status) setPlayerStatus(res.status);
+      const newLevel = getExpeditionLevelFromOrders(res.totalOrders);
+      setNotice(
+        `Order selesai! ${formatSignedWalletAmount(res.netPaid, res.walletCurrency)} · Ekspedisi Lv.${newLevel}`,
+      );
+    } catch {
+      setNotice('Gagal menyelesaikan order. Coba lagi sebentar.');
+    }
+  }, [authUser, ktp]);
+
+  const handleCancelExpedition = useCallback(async () => {
+    if (!authUser || !ktp) return;
+    try {
+      const res = await cancelExpeditionInCloud(authUser.uid, ktp.countryCode);
+      if (!res.ok) {
+        if (res.reason === 'no_active_trip') {
+          setActiveExpedition(null);
+          setIsFollowingTruck(false);
+        }
+        return;
+      }
+      setActiveExpedition(null);
+      setIsFollowingTruck(false);
+      setWalletCurrency(res.walletCurrency);
+      setWalletAmount(res.walletAmount);
+      setNotice(
+        `Order dibatalkan. Denda 10%: ${formatWalletAmount(res.penaltyPaid, res.walletCurrency)}.`,
+      );
+    } catch {
+      setNotice('Gagal membatalkan order. Coba lagi.');
+    }
+  }, [authUser, ktp]);
+
   const handleSelectTab = useCallback(
     (tab: NavTabId) => {
       if (tab === 'dunia') {
@@ -1363,6 +1558,7 @@ export default function App() {
         setIsChatOpen(false);
         setIsWorldSheetOpen(false);
         setIsJobsOpen(false);
+        setIsExpeditionOpen(false);
         setIsGajikuOpen(false);
         setIsBelajarOpen(false);
         setIsGelarOpen(false);
@@ -1376,6 +1572,7 @@ export default function App() {
         setIsWorldSheetOpen(false);
         setIsProfileOpen(false);
         setIsJobsOpen(false);
+        setIsExpeditionOpen(false);
         setIsGajikuOpen(false);
         setIsBelajarOpen(false);
         setIsGelarOpen(false);
@@ -1395,7 +1592,7 @@ export default function App() {
 
   const activeTab: NavTabId = isHouseOpen
     ? 'rumah'
-    : isProfileOpen || isJobsOpen || isGajikuOpen || isBelajarOpen || isGelarOpen
+    : isProfileOpen || isJobsOpen || isExpeditionOpen || isGajikuOpen || isBelajarOpen || isGelarOpen
       ? 'diri'
       : 'dunia';
 
@@ -1496,6 +1693,9 @@ export default function App() {
           setIsHousePopupOpen(true);
         }}
         onMapReady={handleMapReady}
+        expeditionTrip={activeExpedition}
+        isFollowingTruck={isFollowingTruck}
+        onAutoUnfollowTruck={() => setIsFollowingTruck(false)}
         onMapInteract={() => {
           if (notice) setNotice(null);
           if (isHousePopupOpen) setIsHousePopupOpen(false);
@@ -1686,6 +1886,26 @@ export default function App() {
         onLogout={handleLogout}
       />
 
+      {/* Compact bottom trip HUD when an Ekspedisi order is active */}
+      {!isWorldSheetOpen &&
+        !isProfileOpen &&
+        !isJobsOpen &&
+        !isExpeditionOpen &&
+        !isGajikuOpen &&
+        !isBelajarOpen &&
+        !isGelarOpen &&
+        !isHouseOpen &&
+        !isChatOpen &&
+        !isOnboardingOpen && (
+          <ExpeditionHud
+            trip={activeExpedition}
+            isFollowing={isFollowingTruck}
+            onToggleFollow={() => setIsFollowingTruck((prev) => !prev)}
+            onOpenSheet={handleOpenExpedition}
+            onComplete={handleCompleteExpedition}
+          />
+        )}
+
       {/* Kerja & Dompet Sheet (opened from Menu Diri) */}
       <JobsSheet
         isOpen={isJobsOpen}
@@ -1697,6 +1917,8 @@ export default function App() {
         activeShift={activeShift}
         jobSkills={jobSkills}
         playerStatus={jobPlayerStatus}
+        hasActiveExpedition={Boolean(activeExpedition)}
+        onOpenExpedition={handleOpenExpedition}
         onClose={() => setIsJobsOpen(false)}
         onStartShift={handleStartShift}
         onClaimShift={handleClaimShift}
@@ -1704,6 +1926,34 @@ export default function App() {
           setIsJobsOpen(false);
           setIsOnboardingOpen(true);
         }}
+      />
+
+      {/* Ekspedisi Logistics Profession Sheet */}
+      <ExpeditionSheet
+        isOpen={isExpeditionOpen}
+        uid={authUser?.uid ?? null}
+        ktp={ktp}
+        house={house}
+        walletCurrency={effectiveWalletCurrency}
+        walletAmount={walletAmount}
+        ownedVehicle={expeditionVehicle}
+        totalOrders={expeditionTotalOrders}
+        activeTrip={activeExpedition}
+        isFollowingTruck={isFollowingTruck}
+        onClose={() => setIsExpeditionOpen(false)}
+        onRequestKtp={() => {
+          setIsExpeditionOpen(false);
+          setIsOnboardingOpen(true);
+        }}
+        onRequestHouse={() => {
+          setIsExpeditionOpen(false);
+          setIsHouseOpen(true);
+        }}
+        onBuyVehicle={handleBuyExpeditionVehicle}
+        onTakeOrder={handleTakeExpeditionOrder}
+        onCompleteOrder={handleCompleteExpedition}
+        onCancelOrder={handleCancelExpedition}
+        onToggleFollowTruck={() => setIsFollowingTruck((prev) => !prev)}
       />
 
       {/* Gajiku Read-Only Salary Breakdown Sheet (opened from Menu Diri) */}
