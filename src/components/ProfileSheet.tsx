@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, Compass, LogOut, Sparkles, Stamp, X } from 'lucide-react';
+import { Award, Briefcase, ChevronRight, Compass, LogOut, Sparkles, Stamp, X } from 'lucide-react';
 import { ALL_COUNTRIES, type Country } from '../data/countries';
+import { formatWalletAmount, JOB_BY_ID, type ActiveShift } from '../data/jobs';
 import {
   formatStampDate,
   XP_PER_LEVEL,
@@ -17,9 +18,13 @@ interface ProfileSheetProps {
   isOpen: boolean;
   progress: PassportProgress;
   ktp?: PlayerKtp | null;
+  walletAmount?: number;
+  walletCurrency?: string | null;
+  activeShift?: ActiveShift | null;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
   onOpenWorldSheet: () => void;
+  onOpenJobs?: () => void;
   onLogout?: () => void;
 }
 
@@ -27,9 +32,13 @@ export function ProfileSheet({
   isOpen,
   progress,
   ktp = null,
+  walletAmount = 0,
+  walletCurrency = null,
+  activeShift = null,
   onClose,
   onSelectCountry,
   onOpenWorldSheet,
+  onOpenJobs,
   onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -165,6 +174,39 @@ export function ProfileSheet({
             </div>
           </div>
         </div>
+
+        {/* Kerja & Dompet Entry Button */}
+        {onOpenJobs && (
+          <div className="px-4 pb-3 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenJobs}
+              className="w-full rounded-2xl bg-gradient-to-br from-teal-50 to-emerald-50 hover:from-teal-100/80 hover:to-emerald-100/80 border border-teal-200/80 p-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0">
+                  <Briefcase className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-extrabold text-teal-950 truncate">
+                    Kerja
+                  </p>
+                  <p className="text-[11px] font-semibold text-teal-700 truncate tabular-nums">
+                    {activeShift
+                      ? `Shift aktif: ${JOB_BY_ID[activeShift.jobId]?.name ?? 'Bekerja'}`
+                      : walletCurrency
+                        ? `Dompet: ${formatWalletAmount(walletAmount, walletCurrency)}`
+                        : 'Mulai kerja & kumpulkan gaji'}
+                  </p>
+                </div>
+              </div>
+              <div className="inline-flex items-center gap-1 shrink-0 text-[11.5px] font-bold text-teal-700">
+                <span>Buka</span>
+                <ChevronRight className="w-4 h-4" />
+              </div>
+            </button>
+          </div>
+        )}
 
         {/* Passport progress bar */}
         <div className="px-4 pb-3 shrink-0">

@@ -1,0 +1,448 @@
+import { getHouseTier, type PlayerHouse } from '../utils/playerStorage';
+
+export type JobId =
+  | 'nelayan'
+  | 'petani'
+  | 'penata_rambut'
+  | 'tukang_cat'
+  | 'kurir'
+  | 'penjaga_toko'
+  | 'tukang_kebun'
+  | 'pembersih'
+  | 'buruh_bangunan'
+  | 'penjual_kaki_lima'
+  | 'pengasuh_anak'
+  | 'penjaga_parkir';
+
+export interface JobDefinition {
+  id: JobId;
+  name: string;
+  emoji: string;
+  /** Upah dasar per shift 1 menit dalam patokan Brunei (BND), rentang 80–130 */
+  basePayBnd: number;
+  description: string;
+}
+
+export interface JobSkillEntry {
+  totalShift: number;
+  level: number;
+}
+
+export type JobSkillsMap = Record<string, JobSkillEntry>;
+
+export interface ActiveShift {
+  shiftId: string;
+  jobId: JobId;
+  startedAt: number;
+  endsAt: number;
+  expectedPay: number;
+}
+
+export interface CalculatedJobOffer {
+  job: JobDefinition;
+  currencyCode: string;
+  durationMin: number;
+  basePay: number;
+  skillPct: number;
+  educationPct: number;
+  countryBonusPct: number;
+  houseBonusPct: number;
+  totalBonusPct: number;
+  finalPay: number;
+  payPerMinute: number;
+  careerLevel: number;
+  totalShift: number;
+  nextLevelAt: number | null;
+  isFeaturedCountryJob: boolean;
+}
+
+export const EDUCATION_LABEL = 'SD';
+export const EDUCATION_BONUS_PCT = 3;
+export const COUNTRY_BONUS_PCT = 10;
+export const HOUSE_BONUS_CAP_PCT = 10;
+export const SKILL_BONUS_PER_LEVEL_PCT = 5;
+export const MAX_CAREER_LEVEL = 10;
+export const SHIFT_XP_REWARD = 5;
+
+/** Ambang total shift untuk naik ke Lv.1..Lv.10 */
+export const CAREER_LEVEL_THRESHOLDS = [0, 5, 15, 30, 50, 80, 120, 180, 260, 360] as const;
+
+export const STARTER_JOBS: JobDefinition[] = [
+  {
+    id: 'buruh_bangunan',
+    name: 'Buruh Bangunan',
+    emoji: '🧱',
+    basePayBnd: 130,
+    description: 'Bantu proyek konstruksi dan perbaikan bangunan kota.',
+  },
+  {
+    id: 'nelayan',
+    name: 'Nelayan',
+    emoji: '🎣',
+    basePayBnd: 122,
+    description: 'Melaut pagi hari dan menjual hasil tangkapan segar.',
+  },
+  {
+    id: 'tukang_cat',
+    name: 'Tukang Cat',
+    emoji: '🖌️',
+    basePayBnd: 115,
+    description: 'Mengecat ulang dinding rumah dan gedung sekitar.',
+  },
+  {
+    id: 'penjual_kaki_lima',
+    name: 'Penjual Kaki Lima',
+    emoji: '🍜',
+    basePayBnd: 110,
+    description: 'Berjualan makanan hangat di sudut jalan yang ramai.',
+  },
+  {
+    id: 'petani',
+    name: 'Petani',
+    emoji: '🌾',
+    basePayBnd: 106,
+    description: 'Merawat kebun pangan dan memanen hasil bumi.',
+  },
+  {
+    id: 'kurir',
+    name: 'Kurir',
+    emoji: '📦',
+    basePayBnd: 102,
+    description: 'Mengantar paket warga cepat dan aman ke alamat tujuan.',
+  },
+  {
+    id: 'penata_rambut',
+    name: 'Penata Rambut',
+    emoji: '💇',
+    basePayBnd: 98,
+    description: 'Melayani potong dan rapikan rambut di pangkas lokal.',
+  },
+  {
+    id: 'pengasuh_anak',
+    name: 'Pengasuh Anak',
+    emoji: '🧸',
+    basePayBnd: 95,
+    description: 'Menjaga dan menemani anak-anak bermain di rumah.',
+  },
+  {
+    id: 'tukang_kebun',
+    name: 'Tukang Kebun',
+    emoji: '🌿',
+    basePayBnd: 92,
+    description: 'Merapikan halaman, taman, dan tanaman hias warga.',
+  },
+  {
+    id: 'penjaga_toko',
+    name: 'Penjaga Toko',
+    emoji: '🏪',
+    basePayBnd: 88,
+    description: 'Melayani pembeli dan merapikan rak toko kelontong.',
+  },
+  {
+    id: 'pembersih',
+    name: 'Pembersih',
+    emoji: '🧹',
+    basePayBnd: 84,
+    description: 'Membersihkan ruangan, toko, dan fasilitas umum.',
+  },
+  {
+    id: 'penjaga_parkir',
+    name: 'Penjaga Parkir',
+    emoji: '🅿️',
+    basePayBnd: 80,
+    description: 'Mengatur kendaraan keluar-masuk area parkir ramai.',
+  },
+];
+
+export const JOB_BY_ID: Record<JobId, JobDefinition> = STARTER_JOBS.reduce(
+  (acc, job) => {
+    acc[job.id] = job;
+    return acc;
+  },
+  {} as Record<JobId, JobDefinition>,
+);
+
+/**
+ * Faktor skala nominal terhadap patokan 1 BND.
+ * Mata uang yang tidak ada di tabel otomatis menggunakan faktor 1.
+ */
+export const CURRENCY_FACTORS: Record<string, number> = {
+  BND: 1,
+  SGD: 1,
+  USD: 0.75,
+  EUR: 0.69,
+  GBP: 0.59,
+  CHF: 0.66,
+  CAD: 1.03,
+  AUD: 1.15,
+  NZD: 1.25,
+  MYR: 3.4,
+  IDR: 12000,
+  THB: 26,
+  PHP: 43,
+  VND: 18500,
+  JPY: 115,
+  KRW: 1000,
+  CNY: 5.4,
+  TWD: 24,
+  HKD: 5.8,
+  INR: 62,
+  PKR: 208,
+  BDT: 88,
+  LKR: 225,
+  NPR: 100,
+  MMK: 1580,
+  KHR: 3050,
+  LAK: 16500,
+  SAR: 2.8,
+  AED: 2.75,
+  QAR: 2.73,
+  OMR: 0.29,
+  BHD: 0.28,
+  KWD: 0.23,
+  JOD: 0.53,
+  TRY: 25,
+  EGP: 36,
+  MAD: 7.4,
+  ZAR: 13.5,
+  NGN: 1150,
+  KES: 97,
+  GHS: 11,
+  BRL: 4.1,
+  MXN: 14,
+  ARS: 750,
+  CLP: 710,
+  COP: 3100,
+  PEN: 2.8,
+  RUB: 68,
+  PLN: 3.0,
+  CZK: 17,
+  HUF: 270,
+  SEK: 7.9,
+  NOK: 8.1,
+  DKK: 5.1,
+};
+
+/**
+ * 2 pekerjaan unggulan per negara (+10% gaji).
+ * Negara di luar daftar tidak mendapat bonus negara (+0%).
+ */
+export const COUNTRY_FEATURED_JOBS: Record<string, [JobId, JobId]> = {
+  BN: ['nelayan', 'buruh_bangunan'],
+  ID: ['petani', 'penjual_kaki_lima'],
+  MY: ['penjaga_toko', 'buruh_bangunan'],
+  SG: ['kurir', 'pembersih'],
+  TH: ['penjual_kaki_lima', 'tukang_kebun'],
+  PH: ['pengasuh_anak', 'nelayan'],
+  VN: ['penjual_kaki_lima', 'petani'],
+  KH: ['petani', 'tukang_cat'],
+  LA: ['petani', 'tukang_kebun'],
+  MM: ['petani', 'nelayan'],
+  JP: ['nelayan', 'penata_rambut'],
+  KR: ['penata_rambut', 'kurir'],
+  CN: ['buruh_bangunan', 'kurir'],
+  IN: ['petani', 'penjaga_toko'],
+  PK: ['petani', 'penjaga_parkir'],
+  BD: ['penjual_kaki_lima', 'petani'],
+  AU: ['tukang_kebun', 'buruh_bangunan'],
+  NZ: ['petani', 'tukang_kebun'],
+  US: ['kurir', 'penjaga_parkir'],
+  CA: ['buruh_bangunan', 'kurir'],
+  BR: ['petani', 'penata_rambut'],
+  MX: ['penjual_kaki_lima', 'tukang_cat'],
+  GB: ['penjaga_toko', 'pembersih'],
+  DE: ['buruh_bangunan', 'kurir'],
+  FR: ['penata_rambut', 'tukang_kebun'],
+  IT: ['penjual_kaki_lima', 'tukang_cat'],
+  ES: ['nelayan', 'tukang_kebun'],
+  NL: ['tukang_kebun', 'kurir'],
+  SA: ['buruh_bangunan', 'penjaga_parkir'],
+  AE: ['buruh_bangunan', 'pembersih'],
+  QA: ['buruh_bangunan', 'kurir'],
+  TR: ['penjual_kaki_lima', 'penata_rambut'],
+  EG: ['penjaga_toko', 'petani'],
+  ZA: ['tukang_kebun', 'buruh_bangunan'],
+  NG: ['penjaga_toko', 'penjual_kaki_lima'],
+};
+
+export function getCurrencyFactor(currencyCode: string): number {
+  const code = currencyCode.toUpperCase();
+  const factor = CURRENCY_FACTORS[code];
+  return typeof factor === 'number' && Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+export function roundCurrencyNominal(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  if (raw >= 100000) return Math.round(raw / 1000) * 1000;
+  if (raw >= 10000) return Math.round(raw / 100) * 100;
+  if (raw >= 1000) return Math.round(raw / 10) * 10;
+  return Math.max(1, Math.round(raw));
+}
+
+export function formatWalletAmount(amount: number, currencyCode: string): string {
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
+  const code = (currencyCode || 'USD').toUpperCase();
+  return `${safeAmount.toLocaleString('id-ID')} ${code}`;
+}
+
+export function getCareerLevelFromShifts(totalShift: number): number {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalShift) ? totalShift : 0));
+  let lvl = 1;
+  for (let i = 0; i < CAREER_LEVEL_THRESHOLDS.length; i++) {
+    if (safe >= CAREER_LEVEL_THRESHOLDS[i]) {
+      lvl = i + 1;
+    }
+  }
+  return Math.min(MAX_CAREER_LEVEL, lvl);
+}
+
+export function getNextLevelThreshold(level: number): number | null {
+  if (level >= MAX_CAREER_LEVEL) return null;
+  return CAREER_LEVEL_THRESHOLDS[Math.max(1, level)] ?? null;
+}
+
+/**
+ * Durasi shift bertahap berdasarkan jumlah shift yang sudah diselesaikan pada pekerjaan ini:
+ * Shift 1–20: 1 menit
+ * Shift 21–40: 2 menit
+ * Shift 41–70: 3 menit
+ * Shift 71–110: 5 menit
+ * Shift 111+: 10 menit
+ */
+export function getShiftDurationMinutes(totalShift: number): number {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalShift) ? totalShift : 0));
+  if (safe < 20) return 1;
+  if (safe < 40) return 2;
+  if (safe < 70) return 3;
+  if (safe < 110) return 5;
+  return 10;
+}
+
+/**
+ * Pengali upah berdasarkan durasi shift.
+ * Total upah naik untuk shift lebih lama, tetapi upah per menit sedikit turun.
+ */
+export function getDurationPayMultiplier(durationMin: number): number {
+  switch (durationMin) {
+    case 1:
+      return 1.0; // 1.00 / mnt
+    case 2:
+      return 1.88; // 0.94 / mnt
+    case 3:
+      return 2.67; // 0.89 / mnt
+    case 5:
+      return 4.2; // 0.84 / mnt
+    case 10:
+      return 7.8; // 0.78 / mnt
+    default:
+      return Math.max(1, durationMin * 0.78);
+  }
+}
+
+export function getHouseSalaryBonusPct(house: PlayerHouse | null): number {
+  if (!house) return 0;
+  const tierBonus =
+    typeof house.incomeBonusPct === 'number' && Number.isFinite(house.incomeBonusPct)
+      ? house.incomeBonusPct
+      : getHouseTier(house.baseAreaM2).incomeBonusPct;
+  const categoryBonus =
+    typeof house.categoryIncomeBonusPct === 'number' && Number.isFinite(house.categoryIncomeBonusPct)
+      ? house.categoryIncomeBonusPct
+      : 0;
+  const total = Math.max(0, Math.round(tierBonus + categoryBonus));
+  return Math.min(HOUSE_BONUS_CAP_PCT, total);
+}
+
+export function isCountryFeaturedJob(countryCode: string | null | undefined, jobId: JobId): boolean {
+  if (!countryCode) return false;
+  const pair = COUNTRY_FEATURED_JOBS[countryCode.toUpperCase()];
+  if (!pair) return false;
+  return pair[0] === jobId || pair[1] === jobId;
+}
+
+export function getJobSkillEntry(jobSkills: JobSkillsMap | null | undefined, jobId: JobId): JobSkillEntry {
+  const raw = jobSkills?.[jobId];
+  const totalShift =
+    raw && typeof raw.totalShift === 'number' && Number.isFinite(raw.totalShift)
+      ? Math.max(0, Math.floor(raw.totalShift))
+      : 0;
+  return {
+    totalShift,
+    level: getCareerLevelFromShifts(totalShift),
+  };
+}
+
+export function calculateJobOffer(params: {
+  job: JobDefinition;
+  countryCode: string;
+  currencyCode: string;
+  jobSkill: JobSkillEntry;
+  house: PlayerHouse | null;
+}): CalculatedJobOffer {
+  const { job, countryCode, currencyCode, jobSkill, house } = params;
+  const factor = getCurrencyFactor(currencyCode);
+  const totalShift = Math.max(0, Math.floor(jobSkill.totalShift || 0));
+  const careerLevel = getCareerLevelFromShifts(totalShift);
+  const durationMin = getShiftDurationMinutes(totalShift);
+  const durationMult = getDurationPayMultiplier(durationMin);
+
+  const basePay = roundCurrencyNominal(job.basePayBnd * factor * durationMult);
+  const skillPct = Math.min(
+    (MAX_CAREER_LEVEL - 1) * SKILL_BONUS_PER_LEVEL_PCT,
+    (careerLevel - 1) * SKILL_BONUS_PER_LEVEL_PCT,
+  );
+  const educationPct = EDUCATION_BONUS_PCT;
+  const featured = isCountryFeaturedJob(countryCode, job.id);
+  const countryBonusPct = featured ? COUNTRY_BONUS_PCT : 0;
+  const houseBonusPct = getHouseSalaryBonusPct(house);
+
+  const totalBonusPct = skillPct + educationPct + countryBonusPct + houseBonusPct;
+  const finalPay = roundCurrencyNominal(basePay * (1 + totalBonusPct / 100));
+  const payPerMinute = Math.max(1, Math.round(finalPay / durationMin));
+
+  return {
+    job,
+    currencyCode: currencyCode.toUpperCase(),
+    durationMin,
+    basePay,
+    skillPct,
+    educationPct,
+    countryBonusPct,
+    houseBonusPct,
+    totalBonusPct,
+    finalPay,
+    payPerMinute,
+    careerLevel,
+    totalShift,
+    nextLevelAt: getNextLevelThreshold(careerLevel),
+    isFeaturedCountryJob: featured,
+  };
+}
+
+export function getSortedJobOffers(params: {
+  countryCode: string;
+  currencyCode: string;
+  jobSkills: JobSkillsMap;
+  house: PlayerHouse | null;
+}): CalculatedJobOffer[] {
+  const { countryCode, currencyCode, jobSkills, house } = params;
+  return STARTER_JOBS.map((job) =>
+    calculateJobOffer({
+      job,
+      countryCode,
+      currencyCode,
+      jobSkill: getJobSkillEntry(jobSkills, job.id),
+      house,
+    }),
+  ).sort((a, b) => {
+    if (b.payPerMinute !== a.payPerMinute) return b.payPerMinute - a.payPerMinute;
+    return b.finalPay - a.finalPay;
+  });
+}
+
+export function formatShiftCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}

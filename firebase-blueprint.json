@@ -89,6 +89,25 @@
           "type": "object",
           "description": "Player's claimed first house state (or null before claiming)."
         },
+        "walletCurrency": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 5,
+          "pattern": "^[A-Z]{2,5}$",
+          "description": "ISO currency code matching player's KTP citizenship country (separate from Gold)."
+        },
+        "walletAmount": {
+          "type": "number",
+          "description": "Player wallet balance in walletCurrency (>= 0, separate from Gold)."
+        },
+        "activeShift": {
+          "type": "object",
+          "description": "Currently running or claimable work shift ({ shiftId, jobId, startedAt, endsAt, expectedPay }) or null."
+        },
+        "jobSkills": {
+          "type": "object",
+          "description": "Map of jobId to { totalShift, level } career progress."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

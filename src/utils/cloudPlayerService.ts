@@ -33,6 +33,14 @@ import {
   type PlayerHouse,
   type PlayerKtp,
 } from './playerStorage';
+import {
+  getCareerLevelFromShifts,
+  JOB_BY_ID,
+  SHIFT_XP_REWARD,
+  type ActiveShift,
+  type JobId,
+  type JobSkillsMap,
+} from '../data/jobs';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -128,14 +136,27 @@ export interface CloudUserDoc {
   level: number;
   stamps: Record<string, string>;
   firstHouse: CloudFirstHouse | null;
+  walletCurrency?: string;
+  walletAmount?: number;
+  activeShift?: ActiveShift | null;
+  jobSkills?: JobSkillsMap;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface WorkState {
+  walletCurrency: string;
+  walletAmount: number;
+  activeShift: ActiveShift | null;
+  jobSkills: JobSkillsMap;
+  walletNeedsInit?: boolean;
 }
 
 export interface HydratedPlayerState {
   ktp: PlayerKtp;
   progress: PassportProgress;
   house: PlayerHouse | null;
+  work: WorkState;
   houseTimerCompleted?: boolean;
 }
 
@@ -160,6 +181,73 @@ function sanitizeCountryCode(code: string): string {
   const upper = code.toUpperCase().replace(/[^A-Z]/g, '');
   if (upper.length >= 2 && upper.length <= 3) return upper;
   return 'ID';
+}
+
+export function getCountryCurrencyCode(countryCode: string): string {
+  const code = sanitizeCountryCode(countryCode);
+  const meta = ALL_COUNTRIES.find((c) => c.code === code);
+  const raw = (meta?.currencyCode ?? 'USD').toUpperCase().replace(/[^A-Z]/g, '');
+  if (raw.length >= 2 && raw.length <= 5) return raw;
+  return 'USD';
+}
+
+function sanitizeWalletCurrency(raw: unknown, fallbackCountryCode: string): string {
+  if (typeof raw === 'string') {
+    const clean = raw.toUpperCase().replace(/[^A-Z]/g, '');
+    if (clean.length >= 2 && clean.length <= 5) return clean;
+  }
+  return getCountryCurrencyCode(fallbackCountryCode);
+}
+
+function sanitizeActiveShift(raw: unknown): ActiveShift | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const s = raw as Record<string, unknown>;
+  if (
+    typeof s.shiftId !== 'string' ||
+    s.shiftId.length < 4 ||
+    s.shiftId.length > 80 ||
+    typeof s.jobId !== 'string' ||
+    !(s.jobId in JOB_BY_ID) ||
+    typeof s.startedAt !== 'number' ||
+    !Number.isFinite(s.startedAt) ||
+    s.startedAt < 0 ||
+    typeof s.endsAt !== 'number' ||
+    !Number.isFinite(s.endsAt) ||
+    s.endsAt < s.startedAt ||
+    typeof s.expectedPay !== 'number' ||
+    !Number.isFinite(s.expectedPay) ||
+    s.expectedPay < 0
+  ) {
+    return null;
+  }
+  return {
+    shiftId: s.shiftId,
+    jobId: s.jobId as JobId,
+    startedAt: Math.floor(s.startedAt),
+    endsAt: Math.floor(s.endsAt),
+    expectedPay: Math.round(s.expectedPay),
+  };
+}
+
+function sanitizeJobSkills(raw: unknown): JobSkillsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: JobSkillsMap = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 50) break;
+    if (!(k in JOB_BY_ID) || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const entry = v as Record<string, unknown>;
+    const totalShift =
+      typeof entry.totalShift === 'number' && Number.isFinite(entry.totalShift)
+        ? Math.max(0, Math.floor(entry.totalShift))
+        : 0;
+    result[k] = {
+      totalShift,
+      level: getCareerLevelFromShifts(totalShift),
+    };
+    count++;
+  }
+  return result;
 }
 
 function serializeRing(ring: [number, number][]): CloudHousePoint[] {
@@ -335,6 +423,19 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       rawHouse &&
       rawHouse.pendingLevel === null,
   );
+  const walletNeedsInit =
+    typeof docData.walletCurrency !== 'string' ||
+    docData.walletCurrency.trim().length < 2 ||
+    typeof docData.walletAmount !== 'number' ||
+    !Number.isFinite(docData.walletAmount);
+  const walletCurrency = sanitizeWalletCurrency(docData.walletCurrency, docData.citizenshipCode);
+  const walletAmount =
+    typeof docData.walletAmount === 'number' && Number.isFinite(docData.walletAmount)
+      ? Math.max(0, Math.round(docData.walletAmount))
+      : 0;
+  const activeShift = sanitizeActiveShift(docData.activeShift);
+  const jobSkills = sanitizeJobSkills(docData.jobSkills);
+
   return {
     ktp: {
       username: docData.username,
@@ -351,6 +452,13 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       visited: stamps,
     },
     house: rawHouse,
+    work: {
+      walletCurrency,
+      walletAmount,
+      activeShift,
+      jobSkills,
+      walletNeedsInit,
+    },
     houseTimerCompleted,
   };
 }
@@ -624,6 +732,7 @@ export async function createCloudProfileWithUsername(params: {
         { merge: true },
       );
 
+      const initialWalletCurrency = getCountryCurrencyCode(countryCode);
       tx.set(
         userRef,
         {
@@ -642,6 +751,10 @@ export async function createCloudProfileWithUsername(params: {
           level,
           stamps,
           firstHouse,
+          walletCurrency: initialWalletCurrency,
+          walletAmount: 0,
+          activeShift: null,
+          jobSkills: {},
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -673,6 +786,13 @@ export async function createCloudProfileWithUsername(params: {
           visited: stamps,
         },
         house: deserializeHouseFromCloud(firstHouse),
+        work: {
+          walletCurrency: getCountryCurrencyCode(countryCode),
+          walletAmount: 0,
+          activeShift: null,
+          jobSkills: {},
+          walletNeedsInit: false,
+        },
       },
     };
   } catch (error) {
@@ -685,7 +805,7 @@ export async function createCloudProfileWithUsername(params: {
   }
 }
 
-const ZERO_PROTECTED_FIELDS = new Set(['gold', 'xp', 'level']);
+const ZERO_PROTECTED_FIELDS = new Set(['gold', 'xp', 'level', 'walletAmount']);
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
@@ -864,6 +984,7 @@ export function mergeCloudAndLocalState(
         visited: mergedStamps,
       },
       house: mergedHouse,
+      work: cloudState.work,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -1000,6 +1121,210 @@ export async function syncHouseToCloud(
     payload.diamond = clamp(Math.floor(resources.diamond), 0, 1000000000);
   }
   await safeMergeUserToCloud(uid, payload);
+}
+
+export async function initializeWalletIfMissing(
+  uid: string,
+  fallbackCountryCode: string,
+): Promise<WorkState | null> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return null;
+      const data = snap.data() as CloudUserDoc;
+      const countryCode = data.citizenshipCode || fallbackCountryCode;
+      const patch: Record<string, unknown> = {};
+
+      const hasCurrency =
+        typeof data.walletCurrency === 'string' && /^[A-Z]{2,5}$/.test(data.walletCurrency.trim());
+      const walletCurrency = hasCurrency
+        ? data.walletCurrency!.trim().toUpperCase()
+        : getCountryCurrencyCode(countryCode);
+      if (!hasCurrency) patch.walletCurrency = walletCurrency;
+
+      const hasAmount =
+        typeof data.walletAmount === 'number' &&
+        Number.isFinite(data.walletAmount) &&
+        data.walletAmount >= 0;
+      const walletAmount = hasAmount ? Math.round(data.walletAmount!) : 0;
+      if (!hasAmount) patch.walletAmount = 0;
+
+      const hasJobSkills =
+        Boolean(data.jobSkills) && typeof data.jobSkills === 'object' && !Array.isArray(data.jobSkills);
+      const jobSkills = sanitizeJobSkills(data.jobSkills);
+      if (!hasJobSkills) patch.jobSkills = {};
+
+      const hasActiveShiftField = 'activeShift' in data;
+      const activeShift = sanitizeActiveShift(data.activeShift);
+      if (!hasActiveShiftField) patch.activeShift = null;
+
+      if (Object.keys(patch).length > 0) {
+        patch.updatedAt = serverTimestamp();
+        tx.set(userRef, patch, { merge: true });
+      }
+
+      return {
+        walletCurrency,
+        walletAmount,
+        activeShift,
+        jobSkills,
+        walletNeedsInit: false,
+      };
+    });
+  } catch (error) {
+    console.warn(`[Terranoova] Gagal inisialisasi dompet ${path}:`, error);
+    return null;
+  }
+}
+
+export type StartShiftResult =
+  | { ok: true; shift: ActiveShift }
+  | { ok: false; reason: 'shift_active'; existingShift: ActiveShift }
+  | { ok: false; reason: 'no_profile' };
+
+export async function startJobShiftInCloud(
+  uid: string,
+  shift: ActiveShift,
+): Promise<StartShiftResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const cleanShift: ActiveShift = {
+    shiftId: truncate(shift.shiftId, 80, `sh-${Date.now()}`),
+    jobId: shift.jobId,
+    startedAt: Math.floor(Math.max(0, shift.startedAt)),
+    endsAt: Math.floor(Math.max(shift.startedAt, shift.endsAt)),
+    expectedPay: Math.max(0, Math.round(shift.expectedPay)),
+  };
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+      const existing = sanitizeActiveShift(data.activeShift);
+      if (existing) {
+        return { ok: false, reason: 'shift_active', existingShift: existing } as const;
+      }
+      tx.set(
+        userRef,
+        {
+          activeShift: cleanShift,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return { ok: true, shift: cleanShift } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type ClaimShiftResult =
+  | {
+      ok: true;
+      jobId: JobId;
+      reward: number;
+      walletCurrency: string;
+      walletAmount: number;
+      jobSkills: JobSkillsMap;
+      xp: number;
+      level: number;
+      xpGained: number;
+      leveledUp: boolean;
+      careerLevel: number;
+      careerLevelUp: boolean;
+    }
+  | { ok: false; reason: 'already_claimed' | 'not_finished' | 'no_profile'; endsAt?: number };
+
+export async function claimJobShiftInCloud(
+  uid: string,
+  shiftId: string,
+  fallbackCountryCode: string,
+): Promise<ClaimShiftResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+      const existingShift = sanitizeActiveShift(data.activeShift);
+
+      if (!existingShift || existingShift.shiftId !== shiftId) {
+        return { ok: false, reason: 'already_claimed' } as const;
+      }
+
+      if (Date.now() < existingShift.endsAt) {
+        return { ok: false, reason: 'not_finished', endsAt: existingShift.endsAt } as const;
+      }
+
+      const countryCode = data.citizenshipCode || fallbackCountryCode;
+      const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, Math.round(data.walletAmount))
+          : 0;
+      const newWalletAmount = clamp(currentWallet + existingShift.expectedPay, 0, 1000000000000);
+
+      const jobSkills = sanitizeJobSkills(data.jobSkills);
+      const prevEntry = jobSkills[existingShift.jobId] ?? { totalShift: 0, level: 1 };
+      const newTotalShift = prevEntry.totalShift + 1;
+      const newCareerLevel = getCareerLevelFromShifts(newTotalShift);
+      const nextJobSkills: JobSkillsMap = {
+        ...jobSkills,
+        [existingShift.jobId]: {
+          totalShift: newTotalShift,
+          level: newCareerLevel,
+        },
+      };
+
+      const currentXp =
+        typeof data.xp === 'number' && Number.isFinite(data.xp)
+          ? Math.max(0, Math.floor(data.xp))
+          : 0;
+      const currentLevel =
+        typeof data.level === 'number' && Number.isFinite(data.level)
+          ? Math.max(1, Math.floor(data.level))
+          : calculateLevel(currentXp);
+      const newXp = clamp(currentXp + SHIFT_XP_REWARD, 0, 1000000000);
+      const newLevel = Math.max(currentLevel, calculateLevel(newXp));
+
+      tx.set(
+        userRef,
+        {
+          walletCurrency,
+          walletAmount: newWalletAmount,
+          activeShift: null,
+          jobSkills: nextJobSkills,
+          xp: newXp,
+          level: newLevel,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        jobId: existingShift.jobId,
+        reward: existingShift.expectedPay,
+        walletCurrency,
+        walletAmount: newWalletAmount,
+        jobSkills: nextJobSkills,
+        xp: newXp,
+        level: newLevel,
+        xpGained: SHIFT_XP_REWARD,
+        leveledUp: newLevel > currentLevel,
+        careerLevel: newCareerLevel,
+        careerLevelUp: newCareerLevel > prevEntry.level,
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export function publicHouseToPlayerHouse(other: PublicHouse): PlayerHouse {

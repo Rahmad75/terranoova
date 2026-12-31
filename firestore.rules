@@ -119,6 +119,19 @@ service cloud.firestore {
       );
     }
 
+    function isValidActiveShift(s) {
+      return s == null || (
+        s is map
+        && s.keys().hasAll(['shiftId', 'jobId', 'startedAt', 'endsAt', 'expectedPay'])
+        && s.keys().hasOnly(['shiftId', 'jobId', 'startedAt', 'endsAt', 'expectedPay'])
+        && s.shiftId is string && s.shiftId.size() >= 4 && s.shiftId.size() <= 80
+        && s.jobId is string && s.jobId.size() >= 2 && s.jobId.size() <= 40
+        && s.startedAt is number && s.startedAt >= 0
+        && s.endsAt is number && s.endsAt >= s.startedAt
+        && s.expectedPay is number && s.expectedPay >= 0 && s.expectedPay <= 100000000000
+      );
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -155,6 +168,10 @@ service cloud.firestore {
           'level',
           'stamps',
           'firstHouse',
+          'walletCurrency',
+          'walletAmount',
+          'activeShift',
+          'jobSkills',
           'createdAt',
           'updatedAt'
         ])
@@ -175,6 +192,10 @@ service cloud.firestore {
         && data.level is int && data.level >= 1 && data.level <= 10000
         && data.stamps is map && data.stamps.size() <= 200
         && isValidFirstHouse(data.firstHouse)
+        && (!('walletCurrency' in data) || (data.walletCurrency is string && data.walletCurrency.size() >= 2 && data.walletCurrency.size() <= 5 && data.walletCurrency.matches('^[A-Z]{2,5}$')))
+        && (!('walletAmount' in data) || (data.walletAmount is number && data.walletAmount >= 0 && data.walletAmount <= 1000000000000))
+        && (!('activeShift' in data) || isValidActiveShift(data.activeShift))
+        && (!('jobSkills' in data) || (data.jobSkills is map && data.jobSkills.size() <= 50))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -285,8 +306,14 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['firstHouse', 'gold', 'diamond', 'updatedAt'])
           // Action: Change avatar
           || incoming().diff(existing()).affectedKeys().hasOnly(['avatarId', 'updatedAt'])
+          // Action: Initialize wallet / work state for legacy accounts
+          || incoming().diff(existing()).affectedKeys().hasOnly(['walletCurrency', 'walletAmount', 'jobSkills', 'activeShift', 'updatedAt'])
+          // Action: Start work shift
+          || incoming().diff(existing()).affectedKeys().hasOnly(['activeShift', 'updatedAt'])
+          // Action: Claim work shift salary (+walletAmount, +jobSkills, +5 XP, level, clear activeShift)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'xp', 'level', 'updatedAt'])
           // Action: Safe per-field cloud + local backfill merge on login
-          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'updatedAt'])
         );
 
       allow delete: if false;

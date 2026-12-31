@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ChevronRight, Globe2, X } from 'lucide-react';
+import { ChevronRight, Globe2, Wallet, X } from 'lucide-react';
 import type { ContinentMeta, Country } from '../data/countries';
+import { formatWalletAmount } from '../data/jobs';
 
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -14,6 +15,8 @@ interface TopBarProps {
   gold?: number;
   diamond?: number;
   level?: number;
+  walletAmount?: number;
+  walletCurrency?: string | null;
   onResetWorld: () => void;
   onOpenWorldSheet: () => void;
   onOpenContinentSheet: (continentId: ContinentMeta['id']) => void;
@@ -48,6 +51,8 @@ export function TopBar({
   gold = 0,
   diamond = 0,
   level = 1,
+  walletAmount = 0,
+  walletCurrency = null,
   onResetWorld,
   onOpenWorldSheet,
   onOpenContinentSheet,
@@ -58,54 +63,71 @@ export function TopBar({
     <div className="fixed top-0 left-0 right-0 z-30 pointer-events-none px-3 pt-safe">
       <div className="max-w-lg mx-auto mt-2 flex flex-col gap-2">
         {/* Main floating top bar */}
-        <header className="pointer-events-auto flex items-center justify-between gap-2 px-2.5 py-2 rounded-2xl bg-white/92 backdrop-blur-md shadow-[0_6px_24px_rgba(15,23,42,0.11)] border border-white/85">
-          {/* Left: Round Avatar + Player + Level */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 ring-2 ring-teal-500/35 bg-gradient-to-br from-sky-200 to-teal-200 flex items-center justify-center">
-              {avatarId ? (
-                <PlayerAvatar avatarId={avatarId} className="w-full h-full" />
-              ) : avatarFailed ? (
-                <span className="text-sm font-extrabold text-teal-800">P</span>
-              ) : (
-                <img
-                  src={AVATAR_SRC}
-                  alt="Avatar Player"
-                  referrerPolicy="no-referrer"
-                  onError={() => setAvatarFailed(true)}
-                  className="w-full h-full object-cover"
-                />
-              )}
-            </div>
-            <div className="flex flex-col leading-tight min-w-0">
-              <span className="text-[14px] font-bold text-slate-900 truncate whitespace-nowrap">
-                {username}
-              </span>
-              <span className="text-[11px] font-semibold text-teal-700 tabular-nums whitespace-nowrap">
-                Level {level}
-              </span>
-            </div>
-          </div>
-
-          {/* Right: Gold & Diamond */}
-          <div className="flex items-center gap-2.5 shrink-0 pr-1">
-            <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${gold} Gold`}>
-              <GoldCoinIcon />
-              <div className="flex items-baseline gap-1">
-                <span className="text-[13px] font-bold text-slate-900 tabular-nums">{gold}</span>
-                <span className="text-[11px] font-semibold text-amber-700">Gold</span>
+        <header className="pointer-events-auto flex flex-col gap-1.5 px-2.5 py-2 rounded-2xl bg-white/92 backdrop-blur-md shadow-[0_6px_24px_rgba(15,23,42,0.11)] border border-white/85">
+          <div className="flex items-center justify-between gap-2">
+            {/* Left: Round Avatar + Player + Level */}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 ring-2 ring-teal-500/35 bg-gradient-to-br from-sky-200 to-teal-200 flex items-center justify-center">
+                {avatarId ? (
+                  <PlayerAvatar avatarId={avatarId} className="w-full h-full" />
+                ) : avatarFailed ? (
+                  <span className="text-sm font-extrabold text-teal-800">P</span>
+                ) : (
+                  <img
+                    src={AVATAR_SRC}
+                    alt="Avatar Player"
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
+              <div className="flex flex-col leading-tight min-w-0">
+                <span className="text-[14px] font-bold text-slate-900 truncate whitespace-nowrap">
+                  {username}
+                </span>
+                <span className="text-[11px] font-semibold text-teal-700 tabular-nums whitespace-nowrap">
+                  Level {level}
+                </span>
               </div>
             </div>
 
-            <div className="w-px h-5 bg-slate-200" aria-hidden="true" />
+            {/* Right: Gold & Diamond */}
+            <div className="flex items-center gap-2.5 shrink-0 pr-1">
+              <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${gold} Gold`}>
+                <GoldCoinIcon />
+                <div className="flex items-baseline gap-1">
+                  <span className="text-[13px] font-bold text-slate-900 tabular-nums">{gold}</span>
+                  <span className="text-[11px] font-semibold text-amber-700">Gold</span>
+                </div>
+              </div>
 
-            <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${diamond} Diamond`}>
-              <DiamondGemIcon />
-              <div className="flex items-baseline gap-1">
-                <span className="text-[13px] font-bold text-slate-900 tabular-nums">{diamond}</span>
-                <span className="text-[11px] font-semibold text-sky-700">Diamond</span>
+              <div className="w-px h-5 bg-slate-200" aria-hidden="true" />
+
+              <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${diamond} Diamond`}>
+                <DiamondGemIcon />
+                <div className="flex items-baseline gap-1">
+                  <span className="text-[13px] font-bold text-slate-900 tabular-nums">{diamond}</span>
+                  <span className="text-[11px] font-semibold text-sky-700">Diamond</span>
+                </div>
               </div>
             </div>
           </div>
+
+          {walletCurrency && (
+            <div className="flex items-center justify-end pt-1 border-t border-slate-100/90 pr-1">
+              <div
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200/70 whitespace-nowrap"
+                aria-label={`Dompet ${formatWalletAmount(walletAmount, walletCurrency)}`}
+              >
+                <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                <span className="text-[10.5px] font-bold text-emerald-700">Dompet</span>
+                <span className="text-[11.5px] font-extrabold text-emerald-950 tabular-nums">
+                  {formatWalletAmount(walletAmount, walletCurrency)}
+                </span>
+              </div>
+            </div>
+          )}
         </header>
 
         {/* Breadcrumb strip shown beneath top bar when a country is selected */}

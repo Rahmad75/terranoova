@@ -13,6 +13,7 @@ import { CountryInfoPanel } from './components/CountryInfoPanel';
 import { HouseMarkerPopup } from './components/HouseMapLinks';
 import { HouseSheet } from './components/HouseSheet';
 import { HouseSuggestionPanel } from './components/HouseSuggestionPanel';
+import { JobsSheet } from './components/JobsSheet';
 import { KtpOnboardingModal } from './components/KtpOnboardingModal';
 import { OtherHousePanel } from './components/OtherHousePanel';
 import { ProfileSheet } from './components/ProfileSheet';
@@ -32,10 +33,20 @@ import {
   getInstantFinishDiamondCost,
   HOUSE_LEVELS,
 } from './data/houseLevels';
+import {
+  formatWalletAmount,
+  JOB_BY_ID,
+  type ActiveShift,
+  type CalculatedJobOffer,
+  type JobSkillsMap,
+} from './data/jobs';
 import { auth } from './firebase';
 import {
+  claimJobShiftInCloud,
   createCloudProfileWithUsername,
   findMatchingPublicHouse,
+  getCountryCurrencyCode,
+  initializeWalletIfMissing,
   isLegacyDataMigrated,
   isUsernameAvailable,
   loadCloudProfile,
@@ -46,6 +57,7 @@ import {
   readLegacyLocalBundle,
   readMigrationFlag,
   safeMergeUserToCloud,
+  startJobShiftInCloud,
   syncHouseToCloud,
   syncPublicHouseToCloud,
   syncStampToCloud,
@@ -113,6 +125,10 @@ export default function App() {
   const [otherHouses, setOtherHouses] = useState<PublicHouse[]>([]);
   const [selectedOtherHouse, setSelectedOtherHouse] = useState<PublicHouse | null>(null);
   const [progress, setProgress] = useState<PassportProgress>(EMPTY_PROGRESS);
+  const [walletCurrency, setWalletCurrency] = useState<string>('');
+  const [walletAmount, setWalletAmount] = useState<number>(0);
+  const [activeShift, setActiveShift] = useState<ActiveShift | null>(null);
+  const [jobSkills, setJobSkills] = useState<JobSkillsMap>({});
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -121,6 +137,7 @@ export default function App() {
   const [isCountryPanelOpen, setIsCountryPanelOpen] = useState(false);
   const [isWorldSheetOpen, setIsWorldSheetOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isJobsOpen, setIsJobsOpen] = useState(false);
   const [isHouseOpen, setIsHouseOpen] = useState(false);
   const [sheetContinent, setSheetContinent] = useState<ContinentId | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -155,6 +172,10 @@ export default function App() {
         setOtherHouses([]);
         setSelectedOtherHouse(null);
         setProgress(EMPTY_PROGRESS);
+        setWalletCurrency('');
+        setWalletAmount(0);
+        setActiveShift(null);
+        setJobSkills({});
         setIsOnboardingOpen(false);
         setOnboardingDefaults({});
         pendingLegacyRef.current = null;
@@ -162,6 +183,7 @@ export default function App() {
         setIsCountryPanelOpen(false);
         setIsWorldSheetOpen(false);
         setIsProfileOpen(false);
+        setIsJobsOpen(false);
         setIsHouseOpen(false);
         setIsChatOpen(false);
         setActiveSuggestion(null);
@@ -219,9 +241,23 @@ export default function App() {
           setKtp(finalState.ktp);
           setProgress(finalState.progress);
           setHouse(finalState.house);
+          setWalletCurrency(finalState.work.walletCurrency);
+          setWalletAmount(finalState.work.walletAmount);
+          setActiveShift(finalState.work.activeShift);
+          setJobSkills(finalState.work.jobSkills);
           setIsOnboardingOpen(false);
           if (!flag) {
             markLegacyDataMigrated(user.uid, 'cloud_loaded', finalState.ktp.username);
+          }
+          // Auto-initialize wallet with balance 0 for older accounts without overwriting existing data
+          if (finalState.work.walletNeedsInit) {
+            void initializeWalletIfMissing(user.uid, finalState.ktp.countryCode).then((init) => {
+              if (!active || !init) return;
+              setWalletCurrency(init.walletCurrency);
+              setWalletAmount(init.walletAmount);
+              setActiveShift(init.activeShift);
+              setJobSkills(init.jobSkills);
+            });
           }
           // If house upgrade timer finished while offline, sync the completed level once
           if (finalState.house && finalState.houseTimerCompleted) {
@@ -259,6 +295,10 @@ export default function App() {
               setKtp(migrated.state.ktp);
               setProgress(migrated.state.progress);
               setHouse(migrated.state.house);
+              setWalletCurrency(migrated.state.work.walletCurrency);
+              setWalletAmount(migrated.state.work.walletAmount);
+              setActiveShift(migrated.state.work.activeShift);
+              setJobSkills(migrated.state.work.jobSkills);
               setIsOnboardingOpen(false);
               if (migrated.state.house) {
                 void syncPublicHouseToCloud(
@@ -414,6 +454,10 @@ export default function App() {
             setKtp(existing.ktp);
             setProgress(existing.progress);
             setHouse(existing.house);
+            setWalletCurrency(existing.work.walletCurrency);
+            setWalletAmount(existing.work.walletAmount);
+            setActiveShift(existing.work.activeShift);
+            setJobSkills(existing.work.jobSkills);
             markLegacyDataMigrated(authUser.uid);
             pendingLegacyRef.current = null;
             return { ok: true };
@@ -440,6 +484,10 @@ export default function App() {
         setKtp(result.state.ktp);
         setProgress(result.state.progress);
         setHouse(result.state.house);
+        setWalletCurrency(result.state.work.walletCurrency);
+        setWalletAmount(result.state.work.walletAmount);
+        setActiveShift(result.state.work.activeShift);
+        setJobSkills(result.state.work.jobSkills);
         return { ok: true };
       } catch (err) {
         console.error('[Terranoova Migration Debug] Gagal menyimpan KTP:', err);
@@ -461,6 +509,7 @@ export default function App() {
   const handleLogout = useCallback(async () => {
     try {
       setIsProfileOpen(false);
+      setIsJobsOpen(false);
       await signOut(auth);
     } catch {
       setNotice('Gagal keluar dari akun. Coba lagi.');
@@ -470,6 +519,7 @@ export default function App() {
   const handleOpenWorldSheet = useCallback(() => {
     setIsChatOpen(false);
     setIsProfileOpen(false);
+    setIsJobsOpen(false);
     setIsHouseOpen(false);
     clearBuildingPopup();
     setSheetContinent(null);
@@ -480,6 +530,7 @@ export default function App() {
     (continentId: ContinentId) => {
       setIsChatOpen(false);
       setIsProfileOpen(false);
+      setIsJobsOpen(false);
       setIsHouseOpen(false);
       clearBuildingPopup();
       setSheetContinent(continentId);
@@ -494,6 +545,7 @@ export default function App() {
       setIsCountryPanelOpen(false);
       setIsWorldSheetOpen(false);
       setIsProfileOpen(false);
+      setIsJobsOpen(false);
       setIsHouseOpen(false);
       setIsChatOpen(false);
       setActiveSuggestion(null);
@@ -673,7 +725,7 @@ export default function App() {
 
   const handleOtherHouseTap = useCallback(
     (other: PublicHouse) => {
-      if (isWorldSheetOpen || isProfileOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
       setIsCountryPanelOpen(false);
@@ -683,12 +735,12 @@ export default function App() {
       setIsHousePopupOpen(false);
       setSelectedOtherHouse(other);
     },
-    [isWorldSheetOpen, isProfileOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
+    [isWorldSheetOpen, isProfileOpen, isJobsOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
   );
 
   const handleBuildingTap = useCallback(
     (info: TappedBuildingInfo) => {
-      if (isWorldSheetOpen || isProfileOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
 
@@ -727,6 +779,7 @@ export default function App() {
       citizenshipCountry,
       isWorldSheetOpen,
       isProfileOpen,
+      isJobsOpen,
       isHouseOpen,
       isChatOpen,
       isOnboardingOpen,
@@ -863,10 +916,107 @@ export default function App() {
   const handleOpenChat = useCallback(() => {
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
+    setIsJobsOpen(false);
     setIsHouseOpen(false);
     clearBuildingPopup();
     setIsChatOpen(true);
   }, [clearBuildingPopup]);
+
+  const handleOpenJobs = useCallback(() => {
+    setIsChatOpen(false);
+    setIsWorldSheetOpen(false);
+    setIsProfileOpen(false);
+    setIsHouseOpen(false);
+    setIsCountryPanelOpen(false);
+    clearBuildingPopup();
+    setIsJobsOpen(true);
+  }, [clearBuildingPopup]);
+
+  const handleStartShift = useCallback(
+    async (offer: CalculatedJobOffer) => {
+      if (!authUser || !ktp) {
+        setIsJobsOpen(false);
+        setIsOnboardingOpen(true);
+        return;
+      }
+      if (activeShift) {
+        setNotice('Selesaikan shift yang sedang berjalan dulu.');
+        return;
+      }
+      const now = Date.now();
+      const randomTag = Math.random().toString(36).slice(2, 8);
+      const newShift: ActiveShift = {
+        shiftId: `sh-${now}-${randomTag}`,
+        jobId: offer.job.id,
+        startedAt: now,
+        endsAt: now + offer.durationMin * 60 * 1000,
+        expectedPay: offer.finalPay,
+      };
+      try {
+        const res = await startJobShiftInCloud(authUser.uid, newShift);
+        if (!res.ok) {
+          if (res.reason === 'shift_active') {
+            setActiveShift(res.existingShift);
+            setNotice('Kamu masih memiliki shift aktif.');
+          } else {
+            setNotice('Buat KTP dulu sebelum mulai kerja.');
+          }
+          return;
+        }
+        setActiveShift(res.shift);
+        setNotice(`Shift ${offer.job.name} dimulai (${offer.durationMin} menit).`);
+      } catch {
+        setNotice('Gagal memulai shift. Periksa koneksi internetmu.');
+      }
+    },
+    [authUser, ktp, activeShift],
+  );
+
+  const handleClaimShift = useCallback(
+    async (shiftId: string) => {
+      if (!authUser || !ktp) return;
+      try {
+        const res = await claimJobShiftInCloud(authUser.uid, shiftId, ktp.countryCode);
+        if (!res.ok) {
+          if (res.reason === 'already_claimed') {
+            setActiveShift(null);
+            setNotice('Gaji shift ini sudah diambil.');
+          } else if (res.reason === 'not_finished') {
+            setNotice('Shift belum selesai, tunggu hitungan mundur habis.');
+          }
+          return;
+        }
+        setActiveShift(null);
+        setWalletCurrency(res.walletCurrency);
+        setWalletAmount(res.walletAmount);
+        setJobSkills(res.jobSkills);
+        setProgress((prev) => {
+          const next: PassportProgress = {
+            ...prev,
+            xp: res.xp,
+            level: res.level,
+          };
+          savePassportProgress(next);
+          return next;
+        });
+
+        const jobName = JOB_BY_ID[res.jobId]?.name ?? 'Kerja';
+        const formattedReward = formatWalletAmount(res.reward, res.walletCurrency);
+        if (res.careerLevelUp) {
+          setNotice(
+            `+${formattedReward} & +${res.xpGained} XP! Karier ${jobName} naik ke Lv.${res.careerLevel}.`,
+          );
+        } else if (res.leveledUp) {
+          setNotice(`+${formattedReward} & +${res.xpGained} XP! Level pemain naik ke ${res.level}.`);
+        } else {
+          setNotice(`Gaji diterima: +${formattedReward} & +${res.xpGained} XP!`);
+        }
+      } catch {
+        setNotice('Gagal mengambil gaji. Coba lagi sebentar.');
+      }
+    },
+    [authUser, ktp],
+  );
 
   const handleSelectTab = useCallback(
     (tab: NavTabId) => {
@@ -877,6 +1027,7 @@ export default function App() {
       if (tab === 'diri') {
         setIsChatOpen(false);
         setIsWorldSheetOpen(false);
+        setIsJobsOpen(false);
         setIsHouseOpen(false);
         clearBuildingPopup();
         setIsProfileOpen(true);
@@ -886,6 +1037,7 @@ export default function App() {
         setIsChatOpen(false);
         setIsWorldSheetOpen(false);
         setIsProfileOpen(false);
+        setIsJobsOpen(false);
         setIsCountryPanelOpen(false);
         clearBuildingPopup();
         setIsHouseOpen(true);
@@ -902,7 +1054,7 @@ export default function App() {
 
   const activeTab: NavTabId = isHouseOpen
     ? 'rumah'
-    : isProfileOpen
+    : isProfileOpen || isJobsOpen
       ? 'diri'
       : 'dunia';
 
@@ -980,6 +1132,8 @@ export default function App() {
         gold={progress.gold}
         diamond={progress.diamond}
         level={progress.level}
+        walletAmount={walletAmount}
+        walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : null}
         onResetWorld={handleResetWorld}
         onOpenWorldSheet={handleOpenWorldSheet}
         onOpenContinentSheet={handleOpenContinentSheet}
@@ -1003,6 +1157,7 @@ export default function App() {
           !isHouseOpen &&
           !isWorldSheetOpen &&
           !isProfileOpen &&
+          !isJobsOpen &&
           !isChatOpen
             ? activeSuggestion
             : null
@@ -1027,6 +1182,7 @@ export default function App() {
           house &&
           !isWorldSheetOpen &&
           !isProfileOpen &&
+          !isJobsOpen &&
           !isHouseOpen &&
           !isChatOpen
             ? house
@@ -1040,6 +1196,7 @@ export default function App() {
         house={
           !isWorldSheetOpen &&
           !isProfileOpen &&
+          !isJobsOpen &&
           !isHouseOpen &&
           !isChatOpen &&
           !isOnboardingOpen
@@ -1060,6 +1217,7 @@ export default function App() {
           !selectedOtherHouse &&
           !isWorldSheetOpen &&
           !isProfileOpen &&
+          !isJobsOpen &&
           !isHouseOpen &&
           !isChatOpen
         }
@@ -1111,10 +1269,32 @@ export default function App() {
         isOpen={isProfileOpen}
         progress={progress}
         ktp={ktp}
+        walletAmount={walletAmount}
+        walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : null}
+        activeShift={activeShift}
         onClose={() => setIsProfileOpen(false)}
         onSelectCountry={handleSelectCountry}
         onOpenWorldSheet={handleOpenWorldSheet}
+        onOpenJobs={handleOpenJobs}
         onLogout={handleLogout}
+      />
+
+      {/* Kerja & Dompet Sheet (opened from Menu Diri) */}
+      <JobsSheet
+        isOpen={isJobsOpen}
+        ktp={ktp}
+        house={house}
+        walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : 'USD'}
+        walletAmount={walletAmount}
+        activeShift={activeShift}
+        jobSkills={jobSkills}
+        onClose={() => setIsJobsOpen(false)}
+        onStartShift={handleStartShift}
+        onClaimShift={handleClaimShift}
+        onRequestKtp={() => {
+          setIsJobsOpen(false);
+          setIsOnboardingOpen(true);
+        }}
       />
 
       {/* Lightweight Chat Preview Drawer */}
