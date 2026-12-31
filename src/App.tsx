@@ -1020,7 +1020,7 @@ export default function App() {
         onClose={clearBuildingPopup}
       />
 
-      {/* House marker tap popup (shows house name, level, city, country + Google Maps & Street View) */}
+      {/* House marker tap popup (shows house name, level, city, country + Google Maps link) */}
       <HouseMarkerPopup
         house={
           isHousePopupOpen &&

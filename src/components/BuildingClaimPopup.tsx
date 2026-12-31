@@ -1,6 +1,7 @@
 import { Home, Lock, Sparkles, X } from 'lucide-react';
 import { evaluateBuildingClaim } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
+import { GoogleMapsCoordsLink } from './HouseMapLinks';
 
 export interface TappedBuildingInfo {
   areaM2: number;
@@ -133,6 +134,12 @@ export function BuildingClaimPopup({
                 Klaim Jadi Rumahku
               </button>
             )}
+
+            <GoogleMapsCoordsLink
+              lat={building.centroid[1]}
+              lng={building.centroid[0]}
+              className="h-10 text-[12px]"
+            />
           </div>
         ) : null}
       </div>

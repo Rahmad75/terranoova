@@ -123,7 +123,7 @@ export function OtherHousePanel({ house, onClose }: OtherHousePanelProps) {
         </div>
       </div>
 
-      {/* Google Maps & Street View buttons (no buy/rent buttons yet) */}
+      {/* Google Maps button using exact coordinates (no buy/rent buttons yet) */}
       <HouseExternalLinks house={asPlayerHouse} />
 
       {/* Ownership protection note */}
