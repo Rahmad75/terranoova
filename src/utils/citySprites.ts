@@ -67,105 +67,106 @@ export function createFacadePatternImageData(): {
 }
 
 /**
- * Pre-renders lightweight 3D-styled tree sprites (broadleaf + tropical palm)
- * onto offscreen canvases for fast instanced drawing in the single rAF loop.
+ * Pre-renders lightweight bottom-anchored 3D-styled tree sprites onto offscreen
+ * canvases. Both sprites touch the exact bottom edge (y = height) so drawing at
+ * (p.x - w/2, p.y - h) places the trunk base firmly on the ground coordinate.
  */
 export function createTreeSprites(): TreeSprites {
-  // --- Broadleaf stacked green sphere tree ---
+  // --- Broadleaf stacked green sphere tree (real height = 6m) ---
   const broadleaf = document.createElement('canvas');
   broadleaf.width = 64;
   broadleaf.height = 80;
   const bCtx = broadleaf.getContext('2d');
   if (bCtx) {
-    // Ground contact shadow
+    // Tight contact shadow directly under trunk base (narrower than canopy)
     bCtx.fillStyle = 'rgba(15, 23, 42, 0.22)';
     bCtx.beginPath();
-    bCtx.ellipse(34, 72, 16, 6, 0, 0, Math.PI * 2);
+    bCtx.ellipse(32, 77.5, 11, 2.5, 0, 0, Math.PI * 2);
     bCtx.fill();
 
-    // Brown trunk
+    // Brown trunk touching exact bottom edge y = 80
     bCtx.fillStyle = '#7c4d2b';
     bCtx.beginPath();
-    bCtx.roundRect(28, 44, 8, 28, 3);
+    bCtx.roundRect(28.5, 42, 7, 38, [2, 2, 1, 1]);
     bCtx.fill();
-    bCtx.fillStyle = '#98633a';
-    bCtx.fillRect(29, 45, 3, 25);
+    bCtx.fillStyle = '#9b663d';
+    bCtx.fillRect(29.5, 44, 2.5, 34);
 
     // Lower dark foliage sphere
-    bCtx.fillStyle = '#2f7d4d';
+    bCtx.fillStyle = '#2d7a4a';
     bCtx.beginPath();
-    bCtx.arc(32, 42, 18, 0, Math.PI * 2);
+    bCtx.arc(32, 38, 17, 0, Math.PI * 2);
     bCtx.fill();
 
-    // Mid bright green foliage spheres (stacked effect)
-    bCtx.fillStyle = '#409a5c';
+    // Mid green foliage spheres (stacked depth)
+    bCtx.fillStyle = '#3f995b';
     bCtx.beginPath();
-    bCtx.arc(24, 34, 13, 0, Math.PI * 2);
-    bCtx.arc(40, 35, 12, 0, Math.PI * 2);
+    bCtx.arc(23, 30, 12, 0, Math.PI * 2);
+    bCtx.arc(41, 31, 11.5, 0, Math.PI * 2);
     bCtx.fill();
 
     // Upper sunlit crown sphere
     bCtx.fillStyle = '#5bb86e';
     bCtx.beginPath();
-    bCtx.arc(32, 23, 14, 0, Math.PI * 2);
+    bCtx.arc(32, 18, 13.5, 0, Math.PI * 2);
     bCtx.fill();
 
     // Top-left sunlit highlight
-    bCtx.fillStyle = '#80d188';
+    bCtx.fillStyle = '#84d48c';
     bCtx.beginPath();
-    bCtx.arc(28, 18, 7, 0, Math.PI * 2);
+    bCtx.arc(28, 13, 6.5, 0, Math.PI * 2);
     bCtx.fill();
   }
 
-  // --- Tropical Palm tree (lat -23..23) ---
+  // --- Tropical Palm tree (real height = 8m, lat -23..23) ---
   const palm = document.createElement('canvas');
   palm.width = 64;
-  palm.height = 84;
+  palm.height = 88;
   const pCtx = palm.getContext('2d');
   if (pCtx) {
-    // Ground contact shadow
+    // Tight contact shadow directly under trunk base (narrower than frond span)
     pCtx.fillStyle = 'rgba(15, 23, 42, 0.2)';
     pCtx.beginPath();
-    pCtx.ellipse(34, 76, 15, 5.5, 0, 0, Math.PI * 2);
+    pCtx.ellipse(32, 85.5, 9, 2.5, 0, 0, Math.PI * 2);
     pCtx.fill();
 
-    // Gently curved brown trunk
+    // Gently curved slender brown trunk touching exact bottom edge y = 88
     pCtx.strokeStyle = '#85532f';
-    pCtx.lineWidth = 6.5;
+    pCtx.lineWidth = 5.5;
     pCtx.lineCap = 'round';
     pCtx.beginPath();
-    pCtx.moveTo(31, 75);
-    pCtx.quadraticCurveTo(25, 50, 33, 26);
+    pCtx.moveTo(32, 86);
+    pCtx.quadraticCurveTo(27, 56, 33, 24);
     pCtx.stroke();
 
-    // Trunk sunlit edge rings
-    pCtx.strokeStyle = '#a46c42';
-    pCtx.lineWidth = 2.5;
+    // Trunk sunlit edge
+    pCtx.strokeStyle = '#a87045';
+    pCtx.lineWidth = 2;
     pCtx.beginPath();
-    pCtx.moveTo(30, 74);
-    pCtx.quadraticCurveTo(24, 50, 32, 27);
+    pCtx.moveTo(31, 85);
+    pCtx.quadraticCurveTo(26, 56, 32, 25);
     pCtx.stroke();
 
     // Arching palm fronds
     const crownX = 33;
-    const crownY = 25;
+    const crownY = 23;
     const fronds = [
-      { angle: -2.6, len: 24, droop: 10, color: '#2f854f' },
-      { angle: -1.9, len: 21, droop: 4, color: '#45a35f' },
-      { angle: -0.9, len: 22, droop: 4, color: '#48a863' },
-      { angle: -0.25, len: 25, droop: 12, color: '#2d7d4b' },
-      { angle: 0.45, len: 23, droop: 14, color: '#399658' },
-      { angle: 2.35, len: 22, droop: 14, color: '#3d995b' },
+      { angle: -2.65, len: 22, droop: 10, color: '#2f854f' },
+      { angle: -1.9, len: 19, droop: 3, color: '#45a35f' },
+      { angle: -0.95, len: 20, droop: 3, color: '#49a964' },
+      { angle: -0.2, len: 23, droop: 11, color: '#2d7d4b' },
+      { angle: 0.45, len: 21, droop: 13, color: '#399658' },
+      { angle: 2.35, len: 20, droop: 13, color: '#3d995b' },
     ];
 
     for (const frond of fronds) {
       const endX = crownX + Math.cos(frond.angle) * frond.len;
       const endY = crownY + Math.sin(frond.angle) * frond.len + frond.droop;
       const ctrlX = (crownX + endX) / 2;
-      const ctrlY = Math.min(crownY, endY) - 9;
+      const ctrlY = Math.min(crownY, endY) - 8;
 
       pCtx.strokeStyle = frond.color;
-      pCtx.lineWidth = 5;
+      pCtx.lineWidth = 4.6;
       pCtx.lineCap = 'round';
       pCtx.beginPath();
       pCtx.moveTo(crownX, crownY);
@@ -173,7 +174,7 @@ export function createTreeSprites(): TreeSprites {
       pCtx.stroke();
 
       pCtx.strokeStyle = '#73ca7b';
-      pCtx.lineWidth = 1.6;
+      pCtx.lineWidth = 1.4;
       pCtx.beginPath();
       pCtx.moveTo(crownX, crownY);
       pCtx.quadraticCurveTo(ctrlX, ctrlY - 1, (ctrlX + endX) / 2, (ctrlY + endY) / 2 - 2);
@@ -183,8 +184,8 @@ export function createTreeSprites(): TreeSprites {
     // Small coconuts under crown
     pCtx.fillStyle = '#6c4322';
     pCtx.beginPath();
-    pCtx.arc(31, 28, 2.5, 0, Math.PI * 2);
-    pCtx.arc(35.5, 28.5, 2.3, 0, Math.PI * 2);
+    pCtx.arc(31, 26, 2.2, 0, Math.PI * 2);
+    pCtx.arc(35.2, 26.5, 2, 0, Math.PI * 2);
     pCtx.fill();
   }
 
