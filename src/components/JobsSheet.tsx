@@ -443,8 +443,12 @@ export function JobsSheet({
                         </div>
 
                         <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Pendidikan {educationLevel}</span>
-                          <span className="font-bold text-teal-700 tabular-nums">
+                          <span className="text-slate-500">Bonus pendidikan {educationLevel}</span>
+                          <span
+                            className={`font-bold tabular-nums ${
+                              offer.educationPct > 0 ? 'text-teal-700' : 'text-slate-500'
+                            }`}
+                          >
                             +{offer.educationPct}%
                           </span>
                         </div>

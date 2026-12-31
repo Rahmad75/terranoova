@@ -110,12 +110,12 @@
         },
         "educationLevel": {
           "type": "string",
-          "enum": ["SD", "SMP", "SMA"],
+          "enum": ["SD", "SMP", "SMA", "Diploma", "S1", "S2", "S3"],
           "description": "Highest claimed education diploma (defaults to SD for legacy players)."
         },
         "studyingLevel": {
           "type": "string",
-          "enum": ["SMP", "SMA"],
+          "enum": ["SMP", "SMA", "Diploma", "S1", "S2", "S3"],
           "description": "Education level currently being studied, or null."
         },
         "studyStartedAt": {
@@ -129,6 +129,20 @@
         "lastLessonAt": {
           "type": "number",
           "description": "Epoch ms timestamp of the latest completed lesson quiz, or null."
+        },
+        "educationMajor": {
+          "type": "string",
+          "enum": ["kesehatan", "teknik", "ekonomi", "hukum", "pendidikan", "pertanian", "teknologi", "seni"],
+          "description": "Chosen major cluster locked permanently when enrolling in S1, or null."
+        },
+        "almamater": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Permanent university almamater name derived from KTP capital upon S1 enrollment, or null."
+        },
+        "titleVisibility": {
+          "type": "object",
+          "description": "Boolean visibility flags for player titles shown to others: { jabatan, pekerjaan, pendidikan, kekayaan, premium, landmark }."
         },
         "createdAt": {
           "type": "string",

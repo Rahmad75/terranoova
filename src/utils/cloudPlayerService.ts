@@ -35,6 +35,7 @@ import {
 } from './playerStorage';
 import {
   getCareerLevelFromShifts,
+  getCurrencyFactor,
   JOB_BY_ID,
   SHIFT_XP_REWARD,
   type ActiveShift,
@@ -42,16 +43,26 @@ import {
   type JobSkillsMap,
 } from '../data/jobs';
 import {
+  buildAlmamaterName,
   computeStudyProgress,
   DEFAULT_EDUCATION_STATE,
+  getEducationCostLocal,
+  hasEducationAtLeast,
   LESSON_COOLDOWN_MS,
   normalizeEducationLevel,
+  normalizeEducationMajor,
   normalizeStudyingLevel,
   STUDY_LEVEL_CONFIG,
   type EducationLevel,
+  type EducationMajorId,
   type EducationState,
   type StudyingLevel,
 } from '../data/education';
+import {
+  DEFAULT_TITLE_VISIBILITY,
+  sanitizeTitleVisibility,
+  type TitleVisibility,
+} from '../data/titles';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -156,6 +167,9 @@ export interface CloudUserDoc {
   studyStartedAt?: number | null;
   studyPointsFromLessons?: number;
   lastLessonAt?: number | null;
+  educationMajor?: EducationMajorId | null;
+  almamater?: string | null;
+  titleVisibility?: TitleVisibility;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -174,6 +188,7 @@ export interface HydratedPlayerState {
   house: PlayerHouse | null;
   work: WorkState;
   education: EducationState;
+  titleVisibility: TitleVisibility;
   houseTimerCompleted?: boolean;
 }
 
@@ -276,11 +291,16 @@ function sanitizeEducationState(docData: Partial<CloudUserDoc>): EducationState 
       : null;
   const studyPointsFromLessons =
     typeof docData.studyPointsFromLessons === 'number' && Number.isFinite(docData.studyPointsFromLessons)
-      ? Math.max(0, Math.min(1000, Math.floor(docData.studyPointsFromLessons)))
+      ? Math.max(0, Math.min(2500, Math.floor(docData.studyPointsFromLessons)))
       : 0;
   const lastLessonAt =
     typeof docData.lastLessonAt === 'number' && Number.isFinite(docData.lastLessonAt) && docData.lastLessonAt >= 0
       ? Math.floor(docData.lastLessonAt)
+      : null;
+  const educationMajor = normalizeEducationMajor(docData.educationMajor);
+  const almamater =
+    typeof docData.almamater === 'string' && docData.almamater.trim().length > 0
+      ? truncate(docData.almamater, 120)
       : null;
 
   return {
@@ -289,6 +309,8 @@ function sanitizeEducationState(docData: Partial<CloudUserDoc>): EducationState 
     studyStartedAt,
     studyPointsFromLessons,
     lastLessonAt,
+    educationMajor,
+    almamater,
   };
 }
 
@@ -502,6 +524,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       walletNeedsInit,
     },
     education: sanitizeEducationState(docData),
+    titleVisibility: sanitizeTitleVisibility(docData.titleVisibility),
     houseTimerCompleted,
   };
 }
@@ -803,6 +826,9 @@ export async function createCloudProfileWithUsername(params: {
           studyStartedAt: null,
           studyPointsFromLessons: 0,
           lastLessonAt: null,
+          educationMajor: null,
+          almamater: null,
+          titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -842,6 +868,7 @@ export async function createCloudProfileWithUsername(params: {
           walletNeedsInit: false,
         },
         education: { ...DEFAULT_EDUCATION_STATE },
+        titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
       },
     };
   } catch (error) {
@@ -1035,6 +1062,7 @@ export function mergeCloudAndLocalState(
       house: mergedHouse,
       work: cloudState.work,
       education: cloudState.education,
+      titleVisibility: cloudState.titleVisibility,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -1378,12 +1406,31 @@ export async function claimJobShiftInCloud(
 }
 
 export type EnrollStudyResult =
-  | { ok: true; education: EducationState }
-  | { ok: false; reason: 'already_studying' | 'prerequisite_not_met' | 'already_completed' | 'no_profile' };
+  | {
+      ok: true;
+      education: EducationState;
+      walletAmount: number;
+      walletCurrency: string;
+      costPaid: number;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'already_studying'
+        | 'prerequisite_not_met'
+        | 'already_completed'
+        | 'insufficient_funds'
+        | 'major_required'
+        | 'no_profile';
+      requiredCost?: number;
+      walletAmount?: number;
+      walletCurrency?: string;
+    };
 
 export async function enrollStudyInCloud(
   uid: string,
   targetLevel: StudyingLevel,
+  options?: { major?: EducationMajorId | null; ktpCountryCode?: string },
 ): Promise<EnrollStudyResult> {
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
@@ -1393,9 +1440,10 @@ export async function enrollStudyInCloud(
     return await runTransaction(db, async (tx) => {
       const snap = await tx.get(userRef);
       if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
-      const current = sanitizeEducationState(snap.data() as CloudUserDoc);
+      const data = snap.data() as CloudUserDoc;
+      const current = sanitizeEducationState(data);
 
-      if (current.educationLevel === targetLevel || (current.educationLevel === 'SMA' && targetLevel === 'SMP')) {
+      if (hasEducationAtLeast(current.educationLevel, targetLevel)) {
         return { ok: false, reason: 'already_completed' } as const;
       }
       if (current.studyingLevel) {
@@ -1405,25 +1453,71 @@ export async function enrollStudyInCloud(
         return { ok: false, reason: 'prerequisite_not_met' } as const;
       }
 
-      const now = Date.now();
-      tx.set(
-        userRef,
-        {
-          studyingLevel: targetLevel,
-          studyStartedAt: now,
-          studyPointsFromLessons: 0,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
+      const fallbackCode = data.citizenshipCode || options?.ktpCountryCode || 'ID';
+      const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, fallbackCode);
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, Math.round(data.walletAmount))
+          : 0;
+      const costLocal = getEducationCostLocal(
+        config.costBnd,
+        getCurrencyFactor(walletCurrency),
       );
+
+      if (currentWallet < costLocal) {
+        return {
+          ok: false,
+          reason: 'insufficient_funds',
+          requiredCost: costLocal,
+          walletAmount: currentWallet,
+          walletCurrency,
+        } as const;
+      }
+
+      let nextMajor: EducationMajorId | null = current.educationMajor;
+      let nextAlmamater: string | null = current.almamater;
+      const patch: Record<string, unknown> = {
+        studyingLevel: targetLevel,
+        studyStartedAt: Date.now(),
+        studyPointsFromLessons: 0,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (costLocal > 0) {
+        patch.walletAmount = currentWallet - costLocal;
+      }
+
+      if (targetLevel === 'S1') {
+        if (!nextMajor) {
+          const picked = normalizeEducationMajor(options?.major);
+          if (!picked) {
+            return { ok: false, reason: 'major_required' } as const;
+          }
+          nextMajor = picked;
+          patch.educationMajor = picked;
+        }
+        if (!nextAlmamater) {
+          const ktpCode = (data.citizenshipCode || options?.ktpCountryCode || 'ID').toUpperCase();
+          const citizenCountry = ALL_COUNTRIES.find((c) => c.code === ktpCode) ?? null;
+          nextAlmamater = truncate(buildAlmamaterName(citizenCountry), 120, 'Universitas Terranoova');
+          patch.almamater = nextAlmamater;
+        }
+      }
+
+      tx.set(userRef, patch, { merge: true });
 
       return {
         ok: true,
+        walletAmount: currentWallet - costLocal,
+        walletCurrency,
+        costPaid: costLocal,
         education: {
           ...current,
           studyingLevel: targetLevel,
-          studyStartedAt: now,
+          studyStartedAt: patch.studyStartedAt as number,
           studyPointsFromLessons: 0,
+          educationMajor: nextMajor,
+          almamater: nextAlmamater,
         },
       } as const;
     });
@@ -1554,6 +1648,27 @@ export async function claimDiplomaInCloud(
         },
       } as const;
     });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveTitleVisibilityInCloud(
+  uid: string,
+  rawVisibility: TitleVisibility,
+): Promise<TitleVisibility> {
+  const path = `users/${uid}`;
+  const sanitized = sanitizeTitleVisibility(rawVisibility);
+  try {
+    await setDoc(
+      doc(db, 'users', uid),
+      {
+        titleVisibility: sanitized,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return sanitized;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

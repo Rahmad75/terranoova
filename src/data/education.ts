@@ -1,17 +1,112 @@
 import { ALL_COUNTRIES, getContinentById, type Country } from './countries';
 
-export type EducationLevel = 'SD' | 'SMP' | 'SMA';
-export type StudyingLevel = 'SMP' | 'SMA';
-export type EducationDisplayLevel = EducationLevel | 'Diploma' | 'S1' | 'S2' | 'S3';
+export type EducationLevel = 'SD' | 'SMP' | 'SMA' | 'Diploma' | 'S1' | 'S2' | 'S3';
+export type StudyingLevel = 'SMP' | 'SMA' | 'Diploma' | 'S1' | 'S2' | 'S3';
+export type EducationDisplayLevel = EducationLevel;
+
+export type EducationMajorId =
+  | 'kesehatan'
+  | 'teknik'
+  | 'ekonomi'
+  | 'hukum'
+  | 'pendidikan'
+  | 'pertanian'
+  | 'teknologi'
+  | 'seni';
+
+export interface EducationMajorDef {
+  id: EducationMajorId;
+  label: string;
+  emoji: string;
+  trait: string;
+}
+
+export const EDUCATION_MAJORS: ReadonlyArray<EducationMajorDef> = [
+  {
+    id: 'kesehatan',
+    label: 'Kesehatan',
+    emoji: '🩺',
+    trait: 'membuka jalan profesi medis',
+  },
+  {
+    id: 'teknik',
+    label: 'Teknik',
+    emoji: '🏗️',
+    trait: 'membuka jalan profesi insinyur dan konstruksi',
+  },
+  {
+    id: 'ekonomi',
+    label: 'Ekonomi',
+    emoji: '📊',
+    trait: 'membuka jalan profesi bisnis dan keuangan',
+  },
+  {
+    id: 'hukum',
+    label: 'Hukum',
+    emoji: '⚖️',
+    trait: 'membuka jalan profesi hukum dan pemerintahan',
+  },
+  {
+    id: 'pendidikan',
+    label: 'Pendidikan',
+    emoji: '📚',
+    trait: 'membuka jalan profesi guru dan dosen',
+  },
+  {
+    id: 'pertanian',
+    label: 'Pertanian',
+    emoji: '🌾',
+    trait: 'membuka jalan profesi pangan dan perkebunan',
+  },
+  {
+    id: 'teknologi',
+    label: 'Teknologi',
+    emoji: '💻',
+    trait: 'membuka jalan profesi digital dan data',
+  },
+  {
+    id: 'seni',
+    label: 'Seni',
+    emoji: '🎨',
+    trait: 'membuka jalan profesi kreatif dan hiburan',
+  },
+];
+
+export const EDUCATION_MAJOR_BY_ID: Record<EducationMajorId, EducationMajorDef> =
+  EDUCATION_MAJORS.reduce(
+    (acc, major) => {
+      acc[major.id] = major;
+      return acc;
+    },
+    {} as Record<EducationMajorId, EducationMajorDef>,
+  );
+
+export function normalizeEducationMajor(raw: unknown): EducationMajorId | null {
+  if (typeof raw !== 'string') return null;
+  if (raw in EDUCATION_MAJOR_BY_ID) return raw as EducationMajorId;
+  return null;
+}
+
+export function getEducationMajorLabel(major: EducationMajorId | null | undefined): string | null {
+  if (!major) return null;
+  return EDUCATION_MAJOR_BY_ID[major]?.label ?? null;
+}
+
+export function buildAlmamaterName(country: Country | null): string {
+  const capital = country?.capital?.trim();
+  if (!capital) return 'Universitas Terranoova';
+  return `Universitas ${capital}`;
+}
 
 export interface EducationLevelDef {
-  id: EducationDisplayLevel;
+  id: EducationLevel;
   label: string;
-  bonusPct: number | null;
+  bonusPct: number;
   targetPoints: number;
   durationHours: number;
   lessonPointsPerCorrect: number;
-  comingSoon?: boolean;
+  /** Biaya pendaftaran dalam patokan setara BND (0 = gratis) */
+  costBnd: number;
   prerequisite?: EducationLevel;
   unlockSummary: string;
 }
@@ -22,6 +117,8 @@ export interface EducationState {
   studyStartedAt: number | null;
   studyPointsFromLessons: number;
   lastLessonAt: number | null;
+  educationMajor: EducationMajorId | null;
+  almamater: string | null;
 }
 
 export interface StudyProgressInfo {
@@ -50,6 +147,8 @@ export const DEFAULT_EDUCATION_STATE: EducationState = {
   studyStartedAt: null,
   studyPointsFromLessons: 0,
   lastLessonAt: null,
+  educationMajor: null,
+  almamater: null,
 };
 
 export const LESSON_COOLDOWN_MS = 30 * 60 * 1000; // 30 menit
@@ -59,25 +158,41 @@ export const EDUCATION_ORDER: Record<EducationLevel, number> = {
   SD: 1,
   SMP: 2,
   SMA: 3,
+  Diploma: 4,
+  S1: 5,
+  S2: 6,
+  S3: 7,
+};
+
+export const EDUCATION_BONUS_BY_LEVEL: Record<EducationLevel, number> = {
+  SD: 0,
+  SMP: 3,
+  SMA: 6,
+  Diploma: 10,
+  S1: 15,
+  S2: 25,
+  S3: 35,
 };
 
 export const EDUCATION_LEVELS: EducationLevelDef[] = [
   {
     id: 'SD',
     label: 'SD',
-    bonusPct: 3,
-    targetPoints: 0,
-    durationHours: 0,
-    lessonPointsPerCorrect: 0,
-    unlockSummary: 'Membuka 12 pekerjaan awal',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.SD,
+    targetPoints: 100,
+    durationHours: 12,
+    lessonPointsPerCorrect: 2,
+    costBnd: 0,
+    unlockSummary: 'Membuka 12 pekerjaan awal. Sudah dimiliki sejak awal.',
   },
   {
     id: 'SMP',
     label: 'SMP',
-    bonusPct: 6,
-    targetPoints: 100,
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.SMP,
+    targetPoints: 150,
     durationHours: 24,
     lessonPointsPerCorrect: 2,
+    costBnd: 0,
     prerequisite: 'SD',
     unlockSummary:
       'Membuka 12 pekerjaan baru: Sopir Bus, Juru Masak, Montir, Satpam, Tukang Roti, Penjahit, Penjual Bunga, Tukang Daging, Peternak Lebah, Penambang, Sopir Truk, Pelaut.',
@@ -85,60 +200,61 @@ export const EDUCATION_LEVELS: EducationLevelDef[] = [
   {
     id: 'SMA',
     label: 'SMA',
-    bonusPct: 10,
-    targetPoints: 300,
-    durationHours: 72,
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.SMA,
+    targetPoints: 250,
+    durationHours: 48,
     lessonPointsPerCorrect: 3,
+    costBnd: 50,
     prerequisite: 'SMP',
-    unlockSummary: 'Menaikkan bonus gaji pendidikan menjadi +10% (pekerjaan SMA menyusul).',
+    unlockSummary: 'Menaikkan bonus upah pendidikan menjadi +6% dan membuka jalan menuju Diploma.',
   },
   {
     id: 'Diploma',
     label: 'Diploma',
-    bonusPct: null,
-    targetPoints: 0,
-    durationHours: 0,
-    lessonPointsPerCorrect: 0,
-    comingSoon: true,
-    unlockSummary: 'Segera hadir',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.Diploma,
+    targetPoints: 400,
+    durationHours: 72,
+    lessonPointsPerCorrect: 4,
+    costBnd: 300,
+    prerequisite: 'SMA',
+    unlockSummary: 'Pendidikan vokasi yang menaikkan bonus upah pendidikan menjadi +10%.',
   },
   {
     id: 'S1',
     label: 'S1',
-    bonusPct: null,
-    targetPoints: 0,
-    durationHours: 0,
-    lessonPointsPerCorrect: 0,
-    comingSoon: true,
-    unlockSummary: 'Segera hadir',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.S1,
+    targetPoints: 800,
+    durationHours: 120,
+    lessonPointsPerCorrect: 5,
+    costBnd: 1500,
+    prerequisite: 'Diploma',
+    unlockSummary:
+      'Pilih satu rumpun jurusan dan raih status alumni universitas ibu kota negaramu. Bonus upah +15%.',
   },
   {
     id: 'S2',
     label: 'S2',
-    bonusPct: null,
-    targetPoints: 0,
-    durationHours: 0,
-    lessonPointsPerCorrect: 0,
-    comingSoon: true,
-    unlockSummary: 'Segera hadir',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.S2,
+    targetPoints: 1200,
+    durationHours: 168,
+    lessonPointsPerCorrect: 6,
+    costBnd: 6000,
+    prerequisite: 'S1',
+    unlockSummary: 'Program magister di jurusan yang sama. Bonus upah naik menjadi +25%.',
   },
   {
     id: 'S3',
     label: 'S3',
-    bonusPct: null,
-    targetPoints: 0,
-    durationHours: 0,
-    lessonPointsPerCorrect: 0,
-    comingSoon: true,
-    unlockSummary: 'Segera hadir',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.S3,
+    targetPoints: 2000,
+    durationHours: 240,
+    lessonPointsPerCorrect: 8,
+    costBnd: 20000,
+    prerequisite: 'S2',
+    unlockSummary:
+      'Pendidikan tertinggi (Doktor) di jurusan yang sama. Bonus upah maksimal +35%.',
   },
 ];
-
-export const EDUCATION_BONUS_BY_LEVEL: Record<EducationLevel, number> = {
-  SD: 3,
-  SMP: 6,
-  SMA: 10,
-};
 
 export const STUDY_LEVEL_CONFIG: Record<
   StudyingLevel,
@@ -147,41 +263,115 @@ export const STUDY_LEVEL_CONFIG: Record<
     durationHours: number;
     durationMs: number;
     lessonPointsPerCorrect: number;
+    costBnd: number;
     prerequisite: EducationLevel;
     bonusPct: number;
   }
 > = {
   SMP: {
-    targetPoints: 100,
+    targetPoints: 150,
     durationHours: 24,
     durationMs: 24 * 60 * 60 * 1000,
     lessonPointsPerCorrect: 2,
+    costBnd: 0,
     prerequisite: 'SD',
-    bonusPct: 6,
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.SMP,
   },
   SMA: {
-    targetPoints: 300,
+    targetPoints: 250,
+    durationHours: 48,
+    durationMs: 48 * 60 * 60 * 1000,
+    lessonPointsPerCorrect: 3,
+    costBnd: 50,
+    prerequisite: 'SMP',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.SMA,
+  },
+  Diploma: {
+    targetPoints: 400,
     durationHours: 72,
     durationMs: 72 * 60 * 60 * 1000,
-    lessonPointsPerCorrect: 3,
-    prerequisite: 'SMP',
-    bonusPct: 10,
+    lessonPointsPerCorrect: 4,
+    costBnd: 300,
+    prerequisite: 'SMA',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.Diploma,
+  },
+  S1: {
+    targetPoints: 800,
+    durationHours: 120,
+    durationMs: 120 * 60 * 60 * 1000,
+    lessonPointsPerCorrect: 5,
+    costBnd: 1500,
+    prerequisite: 'Diploma',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.S1,
+  },
+  S2: {
+    targetPoints: 1200,
+    durationHours: 168,
+    durationMs: 168 * 60 * 60 * 1000,
+    lessonPointsPerCorrect: 6,
+    costBnd: 6000,
+    prerequisite: 'S1',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.S2,
+  },
+  S3: {
+    targetPoints: 2000,
+    durationHours: 240,
+    durationMs: 240 * 60 * 60 * 1000,
+    lessonPointsPerCorrect: 8,
+    costBnd: 20000,
+    prerequisite: 'S2',
+    bonusPct: EDUCATION_BONUS_BY_LEVEL.S3,
   },
 };
 
 export function normalizeEducationLevel(raw: unknown): EducationLevel {
-  if (raw === 'SMA' || raw === 'SMP' || raw === 'SD') return raw;
+  if (
+    raw === 'S3' ||
+    raw === 'S2' ||
+    raw === 'S1' ||
+    raw === 'Diploma' ||
+    raw === 'SMA' ||
+    raw === 'SMP' ||
+    raw === 'SD'
+  ) {
+    return raw;
+  }
   return 'SD';
 }
 
 export function normalizeStudyingLevel(raw: unknown): StudyingLevel | null {
-  if (raw === 'SMP' || raw === 'SMA') return raw;
+  if (
+    raw === 'SMP' ||
+    raw === 'SMA' ||
+    raw === 'Diploma' ||
+    raw === 'S1' ||
+    raw === 'S2' ||
+    raw === 'S3'
+  ) {
+    return raw;
+  }
   return null;
 }
 
 export function getEducationBonusPct(level: EducationLevel | null | undefined): number {
   if (!level) return EDUCATION_BONUS_BY_LEVEL.SD;
   return EDUCATION_BONUS_BY_LEVEL[level] ?? EDUCATION_BONUS_BY_LEVEL.SD;
+}
+
+export function getNextEducationLevelDef(
+  current: EducationLevel | null | undefined,
+): EducationLevelDef | null {
+  const safeCurrent = normalizeEducationLevel(current);
+  const idx = EDUCATION_LEVELS.findIndex((lvl) => lvl.id === safeCurrent);
+  if (idx < 0 || idx >= EDUCATION_LEVELS.length - 1) return null;
+  return EDUCATION_LEVELS[idx + 1];
+}
+
+export function getEducationCostLocal(costBnd: number, currencyFactor: number): number {
+  if (!Number.isFinite(costBnd) || costBnd <= 0) return 0;
+  const safeFactor =
+    Number.isFinite(currencyFactor) && currencyFactor > 0 ? currencyFactor : 1;
+  return Math.max(0, Math.round(costBnd * safeFactor));
 }
 
 export function hasEducationAtLeast(

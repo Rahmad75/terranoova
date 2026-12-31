@@ -9,32 +9,40 @@ import {
   Loader2,
   Lock,
   Sparkles,
+  Wallet,
   X,
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
 import {
+  buildAlmamaterName,
   computeStudyProgress,
   EDUCATION_LEVELS,
+  EDUCATION_MAJORS,
   formatLessonCooldown,
   formatStudyEta,
   generateLessonQuiz,
   getEducationBonusPct,
+  getEducationCostLocal,
+  getEducationMajorLabel,
+  getNextEducationLevelDef,
   hasEducationAtLeast,
   STUDY_LEVEL_CONFIG,
-  type EducationLevel,
+  type EducationMajorId,
   type EducationState,
   type QuizQuestion,
   type StudyingLevel,
 } from '../data/education';
-import { SMP_JOBS } from '../data/jobs';
+import { formatWalletAmount, getCurrencyFactor, SMP_JOBS } from '../data/jobs';
 import type { PlayerKtp } from '../utils/playerStorage';
 
 interface BelajarSheetProps {
   isOpen: boolean;
   ktp: PlayerKtp | null;
   education: EducationState;
+  walletAmount: number;
+  walletCurrency: string;
   onClose: () => void;
-  onEnroll: (level: StudyingLevel) => Promise<void>;
+  onEnroll: (level: StudyingLevel, major?: EducationMajorId) => Promise<void>;
   onSubmitLesson: (level: StudyingLevel, pointsEarned: number) => Promise<boolean>;
   onClaimDiploma: (level: StudyingLevel) => Promise<void>;
   onRequestKtp: () => void;
@@ -44,6 +52,8 @@ export function BelajarSheet({
   isOpen,
   ktp,
   education,
+  walletAmount,
+  walletCurrency,
   onClose,
   onEnroll,
   onSubmitLesson,
@@ -52,8 +62,10 @@ export function BelajarSheet({
 }: BelajarSheetProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyLevel, setBusyLevel] = useState<StudyingLevel | null>(null);
+  const enrollingRef = useRef(false);
   const [claimingDiploma, setClaimingDiploma] = useState(false);
   const claimingRef = useRef(false);
+  const [selectedMajor, setSelectedMajor] = useState<EducationMajorId | null>(null);
 
   // Quiz state
   const [quizLevel, setQuizLevel] = useState<StudyingLevel | null>(null);
@@ -94,20 +106,42 @@ export function BelajarSheet({
     return ALL_COUNTRIES.find((c) => c.code === ktp.countryCode.toUpperCase()) ?? null;
   }, [ktp]);
 
+  const effectiveCurrency = (walletCurrency || citizenCountry?.currencyCode || 'USD').toUpperCase();
+  const currencyFactor = useMemo(
+    () => getCurrencyFactor(effectiveCurrency),
+    [effectiveCurrency],
+  );
+
   const studyProgress = useMemo(() => {
     return computeStudyProgress(education, nowMs);
   }, [education, nowMs]);
 
+  const almamaterPreview = useMemo(
+    () => buildAlmamaterName(citizenCountry),
+    [citizenCountry],
+  );
+
   if (!isOpen) return null;
 
   const currentBonusPct = getEducationBonusPct(education.educationLevel);
+  const nextLevelDef = getNextEducationLevelDef(education.educationLevel);
+  const currentMajorLabel = getEducationMajorLabel(education.educationMajor);
 
-  const handleEnrollClick = async (level: StudyingLevel) => {
-    if (busyLevel || education.studyingLevel) return;
+  const summaryParts: string[] = [education.educationLevel];
+  if (currentMajorLabel) summaryParts.push(currentMajorLabel);
+  if (education.almamater) summaryParts.push(`alumni ${education.almamater}`);
+
+  const handleEnrollClick = async (level: StudyingLevel, costLocal: number) => {
+    if (enrollingRef.current || busyLevel || education.studyingLevel) return;
+    if (walletAmount < costLocal) return;
+    if (level === 'S1' && !education.educationMajor && !selectedMajor) return;
+
+    enrollingRef.current = true;
     setBusyLevel(level);
     try {
-      await onEnroll(level);
+      await onEnroll(level, level === 'S1' ? (education.educationMajor ?? selectedMajor ?? undefined) : undefined);
     } finally {
+      enrollingRef.current = false;
       setBusyLevel(null);
     }
   };
@@ -156,7 +190,6 @@ export function BelajarSheet({
       return;
     }
 
-    // Finish quiz & persist points to Firestore (correctCount already includes last question)
     const pointsPerCorrect = STUDY_LEVEL_CONFIG[quizLevel].lessonPointsPerCorrect;
     const earnedPoints = correctCount * pointsPerCorrect;
 
@@ -366,7 +399,7 @@ export function BelajarSheet({
           /* Main Education Ladder View */
           <>
             {/* Status bar */}
-            <div className="px-4 pb-3 shrink-0">
+            <div className="px-4 pb-3 shrink-0 space-y-2">
               <div className="rounded-2xl bg-gradient-to-br from-sky-50 via-teal-50 to-emerald-50 border border-sky-200/80 p-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0">
@@ -376,14 +409,29 @@ export function BelajarSheet({
                     <p className="text-[14px] font-black text-slate-900 truncate">
                       Ijazahmu: {education.educationLevel}
                     </p>
-                    <p className="text-[11px] font-semibold text-teal-700 truncate">
-                      Bonus gaji pendidikan saat ini: +{currentBonusPct}%
+                    <p className="text-[11px] font-semibold text-teal-700 truncate tabular-nums">
+                      Bonus saat ini: +{currentBonusPct}%
+                      {nextLevelDef
+                        ? ` · ${nextLevelDef.label}: +${nextLevelDef.bonusPct}%`
+                        : ' (maksimal)'}
                     </p>
                   </div>
                 </div>
                 <span className="px-2.5 py-1 rounded-xl bg-white/90 border border-sky-200/80 text-[12px] font-black text-emerald-700 tabular-nums shrink-0">
                   +{currentBonusPct}%
                 </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-1 text-[11px] font-bold text-slate-600 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                  <Wallet className="w-3.5 h-3.5" />
+                  Dompet: {formatWalletAmount(walletAmount, effectiveCurrency)}
+                </span>
+                {currentMajorLabel && (
+                  <span className="truncate text-sky-700">
+                    Jurusan: {currentMajorLabel}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -392,35 +440,39 @@ export function BelajarSheet({
             {/* Education cards */}
             <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 space-y-2.5 pb-safe">
               {EDUCATION_LEVELS.map((lvl) => {
-                const isComingSoon = Boolean(lvl.comingSoon);
-                const levelId = lvl.id as EducationLevel;
-                const isCompleted =
-                  !isComingSoon && hasEducationAtLeast(education.educationLevel, levelId);
-                const isStudying = !isComingSoon && education.studyingLevel === levelId;
-                const canEnroll =
-                  !isComingSoon &&
+                const isCompleted = hasEducationAtLeast(education.educationLevel, lvl.id);
+                const isStudying = education.studyingLevel === lvl.id;
+                const isNextEligible =
                   !isCompleted &&
                   !education.studyingLevel &&
                   lvl.prerequisite === education.educationLevel &&
-                  (levelId === 'SMP' || levelId === 'SMA');
+                  lvl.id !== 'SD';
+                const isFutureLocked = !isCompleted && !isStudying && !isNextEligible;
+
+                const costLocal = getEducationCostLocal(lvl.costBnd, currencyFactor);
+                const isFree = costLocal === 0;
+                const shortfall = Math.max(0, costLocal - walletAmount);
+                const hasEnoughFunds = walletAmount >= costLocal;
+                const needsMajorChoice = lvl.id === 'S1' && !education.educationMajor;
+                const canClickEnroll =
+                  isNextEligible &&
+                  hasEnoughFunds &&
+                  (!needsMajorChoice || Boolean(selectedMajor));
 
                 let badgeText = 'Terkunci';
                 let badgeClass = 'bg-slate-100 text-slate-500 border-slate-200';
-                if (isComingSoon) {
-                  badgeText = 'Segera hadir';
-                  badgeClass = 'bg-slate-100 text-slate-500 border-slate-200';
-                } else if (isCompleted) {
-                  badgeText = 'Selesai';
+                if (isCompleted) {
+                  badgeText = 'Lulus';
                   badgeClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
                 } else if (isStudying) {
                   badgeText = 'Sedang ditempuh';
                   badgeClass = 'bg-sky-100 text-sky-800 border-sky-200';
-                } else if (canEnroll) {
-                  badgeText = 'Daftar gratis';
-                  badgeClass = 'bg-teal-100 text-teal-800 border-teal-200';
+                } else if (isNextEligible) {
+                  badgeText = isFree ? 'Gratis' : formatWalletAmount(costLocal, effectiveCurrency);
+                  badgeClass = hasEnoughFunds
+                    ? 'bg-teal-100 text-teal-800 border-teal-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200';
                 }
-
-                const isDisabledCard = isComingSoon || (!isCompleted && !isStudying && !canEnroll);
 
                 return (
                   <article
@@ -430,7 +482,7 @@ export function BelajarSheet({
                         ? 'bg-sky-50/50 border-sky-300 shadow-[0_4px_14px_rgba(14,165,233,0.10)]'
                         : isCompleted
                           ? 'bg-emerald-50/35 border-emerald-200'
-                          : isDisabledCard
+                          : isFutureLocked
                             ? 'bg-slate-50/80 border-slate-200/80 opacity-80'
                             : 'bg-white border-teal-200'
                     }`}
@@ -443,14 +495,14 @@ export function BelajarSheet({
                               ? 'bg-emerald-600 text-white'
                               : isStudying
                                 ? 'bg-sky-600 text-white'
-                                : isDisabledCard
+                                : isFutureLocked
                                   ? 'bg-slate-200 text-slate-500'
                                   : 'bg-teal-600 text-white'
                           }`}
                         >
                           {isCompleted ? (
                             <CheckCircle2 className="w-5 h-5" />
-                          ) : isDisabledCard ? (
+                          ) : isFutureLocked ? (
                             <Lock className="w-4.5 h-4.5" />
                           ) : (
                             <GraduationCap className="w-5 h-5" />
@@ -461,28 +513,34 @@ export function BelajarSheet({
                             {lvl.label}
                           </h3>
                           <p className="text-[11.5px] font-bold text-slate-600 mt-0.5 tabular-nums">
-                            {lvl.bonusPct !== null
-                              ? `Bonus gaji +${lvl.bonusPct}%`
-                              : 'Bonus gaji menyusul'}
-                            {lvl.targetPoints > 0
-                              ? ` · ${lvl.targetPoints} poin (${lvl.durationHours} jam)`
-                              : ''}
+                            {lvl.bonusPct > 0
+                              ? `Bonus upah +${lvl.bonusPct}%`
+                              : 'Bonus upah 0%'}
+                            {` · ${lvl.targetPoints.toLocaleString('id-ID')} poin`}
                           </p>
                         </div>
                       </div>
 
                       <span
-                        className={`px-2 py-1 rounded-lg border text-[10.5px] font-extrabold whitespace-nowrap shrink-0 ${badgeClass}`}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] font-extrabold whitespace-nowrap shrink-0 tabular-nums ${badgeClass}`}
                       >
+                        {isCompleted && <CheckCircle2 className="w-3 h-3" />}
                         {badgeText}
                       </span>
                     </div>
 
                     <p className="mt-2 text-[11.5px] leading-relaxed text-slate-600 font-medium">
-                      {lvl.unlockSummary}
+                      {isFutureLocked ? 'Selesaikan tingkat sebelumnya dulu.' : lvl.unlockSummary}
                     </p>
 
-                    {lvl.id === 'SMP' && (
+                    {!isFutureLocked && (lvl.id === 'S1' || lvl.id === 'S2' || lvl.id === 'S3') && education.educationMajor && (
+                      <p className="mt-1.5 text-[11px] font-bold text-sky-800">
+                        Jurusan: {getEducationMajorLabel(education.educationMajor)}
+                        {education.almamater ? ` · ${education.almamater}` : ''}
+                      </p>
+                    )}
+
+                    {lvl.id === 'SMP' && !isFutureLocked && (
                       <div className="mt-2 flex flex-wrap gap-1">
                         {SMP_JOBS.map((job) => (
                           <span
@@ -505,11 +563,11 @@ export function BelajarSheet({
                       <div className="mt-3 rounded-xl bg-white border border-sky-200/90 p-3 space-y-2.5">
                         <div className="flex items-center justify-between text-[11.5px] font-bold tabular-nums">
                           <span className="text-sky-900">
-                            Progres belajar: {studyProgress.totalPoints}/{studyProgress.targetPoints} poin
+                            Progres belajar: {studyProgress.totalPoints.toLocaleString('id-ID')}/{studyProgress.targetPoints.toLocaleString('id-ID')} poin
                           </span>
                           <span className="text-slate-500">
                             {studyProgress.remainingPoints > 0
-                              ? `Sisa ${studyProgress.remainingPoints} poin`
+                              ? `Sisa ${studyProgress.remainingPoints.toLocaleString('id-ID')} poin`
                               : 'Siap lulus!'}
                           </span>
                         </div>
@@ -527,7 +585,7 @@ export function BelajarSheet({
 
                         <div className="flex items-center justify-between text-[10.5px] font-semibold text-slate-500 tabular-nums">
                           <span>
-                            Waktu +{studyProgress.timePoints} · Pelajaran +{studyProgress.lessonPoints}
+                            Waktu +{studyProgress.timePoints.toLocaleString('id-ID')} · Pelajaran +{studyProgress.lessonPoints.toLocaleString('id-ID')}
                           </span>
                           <span>
                             {studyProgress.canGraduate
@@ -540,7 +598,7 @@ export function BelajarSheet({
                           <button
                             type="button"
                             disabled={claimingDiploma}
-                            onClick={() => handleClaimClick(levelId as StudyingLevel)}
+                            onClick={() => handleClaimClick(lvl.id as StudyingLevel)}
                             className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
                           >
                             {claimingDiploma ? (
@@ -559,7 +617,7 @@ export function BelajarSheet({
                           <button
                             type="button"
                             disabled={studyProgress.cooldownRemainingMs > 0}
-                            onClick={() => handleStartQuiz(levelId as StudyingLevel)}
+                            onClick={() => handleStartQuiz(lvl.id as StudyingLevel)}
                             className={`w-full h-10 rounded-xl text-[12.5px] font-extrabold inline-flex items-center justify-center gap-2 transition-all ${
                               studyProgress.cooldownRemainingMs > 0
                                 ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed'
@@ -582,30 +640,120 @@ export function BelajarSheet({
                       </div>
                     )}
 
-                    {/* Enroll button */}
-                    {canEnroll && (
-                      <button
-                        type="button"
-                        disabled={busyLevel !== null}
-                        onClick={() => handleEnrollClick(levelId as StudyingLevel)}
-                        className="mt-3 w-full h-10 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[12.5px] font-extrabold inline-flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
-                      >
-                        {busyLevel === levelId ? (
-                          <>
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                            Mendaftar…
-                          </>
-                        ) : (
-                          <>
-                            <GraduationCap className="w-4 h-4" />
-                            Daftar {lvl.label} Gratis
-                          </>
+                    {/* Enroll section for next eligible level */}
+                    {isNextEligible && (
+                      <div className="mt-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 text-[11.5px] tabular-nums">
+                          <span className="font-semibold text-slate-600">Biaya pendaftaran</span>
+                          <span
+                            className={`font-extrabold ${
+                              isFree
+                                ? 'text-teal-700'
+                                : hasEnoughFunds
+                                  ? 'text-slate-900'
+                                  : 'text-rose-700'
+                            }`}
+                          >
+                            {isFree ? 'Gratis' : formatWalletAmount(costLocal, effectiveCurrency)}
+                          </span>
+                        </div>
+
+                        {/* S1 mandatory major selector */}
+                        {needsMajorChoice && (
+                          <div className="rounded-xl bg-sky-50/70 border border-sky-200/80 p-2.5 space-y-2">
+                            <div>
+                              <p className="text-[12px] font-extrabold text-sky-950">
+                                Pilih Rumpun Jurusan (permanen untuk S1–S3)
+                              </p>
+                              <p className="text-[10.5px] font-semibold text-sky-700">
+                                Almamater: {almamaterPreview}
+                              </p>
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {EDUCATION_MAJORS.map((major) => {
+                                const isSelected = selectedMajor === major.id;
+                                return (
+                                  <button
+                                    key={major.id}
+                                    type="button"
+                                    onClick={() => setSelectedMajor(major.id)}
+                                    className={`rounded-xl border p-2 text-left transition-all cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                                        : 'bg-white hover:bg-sky-50 text-slate-800 border-slate-200'
+                                    }`}
+                                  >
+                                    <p className="text-[12px] font-extrabold flex items-center gap-1 leading-tight">
+                                      <span>{major.emoji}</span>
+                                      <span className="truncate">{major.label}</span>
+                                    </p>
+                                    <p
+                                      className={`mt-0.5 text-[9.5px] font-medium leading-snug ${
+                                        isSelected ? 'text-teal-50' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {major.trait}
+                                    </p>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
                         )}
-                      </button>
+
+                        {!hasEnoughFunds && (
+                          <p className="text-[11px] font-bold text-rose-700 px-1 tabular-nums">
+                            Saldo dompet kurang {formatWalletAmount(shortfall, effectiveCurrency)}.
+                          </p>
+                        )}
+
+                        {hasEnoughFunds && needsMajorChoice && !selectedMajor && (
+                          <p className="text-[11px] font-bold text-amber-700 px-1">
+                            Pilih satu jurusan dulu sebelum mendaftar S1.
+                          </p>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={!canClickEnroll || busyLevel !== null}
+                          onClick={() => handleEnrollClick(lvl.id as StudyingLevel, costLocal)}
+                          className={`w-full h-10 rounded-xl text-[12.5px] font-extrabold inline-flex items-center justify-center gap-2 transition-colors ${
+                            canClickEnroll && busyLevel === null
+                              ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm cursor-pointer'
+                              : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {busyLevel === lvl.id ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              Mendaftar…
+                            </>
+                          ) : (
+                            <>
+                              <GraduationCap className="w-4 h-4" />
+                              {isFree
+                                ? `Daftar ${lvl.label} Gratis`
+                                : `Daftar ${lvl.label} (${formatWalletAmount(costLocal, effectiveCurrency)})`}
+                            </>
+                          )}
+                        </button>
+                      </div>
                     )}
                   </article>
                 );
               })}
+
+              {/* Summary at bottom */}
+              <div className="rounded-2xl bg-gradient-to-br from-slate-50 via-white to-sky-50/70 border border-slate-200/90 p-3.5 text-center space-y-1">
+                <p className="text-[12.5px] font-extrabold text-slate-800">
+                  Pendidikan terakhir: {summaryParts.join(' · ')}
+                </p>
+                {education.educationLevel === 'S3' && (
+                  <p className="text-[12px] font-bold text-emerald-700">
+                    Kamu sudah mencapai pendidikan tertinggi: Doktor.
+                  </p>
+                )}
+              </div>
             </div>
           </>
         )}

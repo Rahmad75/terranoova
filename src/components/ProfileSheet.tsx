@@ -32,13 +32,15 @@ interface ProfileSheetProps {
   walletAmount?: number;
   walletCurrency?: string | null;
   activeShift?: ActiveShift | null;
-  activeSubMenu?: 'kerja' | 'gajiku' | 'belajar' | null;
+  activeSubMenu?: 'kerja' | 'gajiku' | 'belajar' | 'gelar' | null;
+  visibleTitlesSummary?: string | null;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
   onOpenWorldSheet: () => void;
   onOpenJobs?: () => void;
   onOpenGajiku?: () => void;
   onOpenBelajar?: () => void;
+  onOpenGelar?: () => void;
   onLogout?: () => void;
 }
 
@@ -50,22 +52,20 @@ export function ProfileSheet({
   walletCurrency = null,
   activeShift = null,
   activeSubMenu = null,
+  visibleTitlesSummary = null,
   onClose,
   onSelectCountry,
   onOpenWorldSheet,
   onOpenJobs,
   onOpenGajiku,
   onOpenBelajar,
+  onOpenGelar,
   onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const [soonTab, setSoonTab] = useState<'gelar' | null>(null);
 
   useEffect(() => {
-    if (!isOpen) {
-      setSoonTab(null);
-      return;
-    }
+    if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -131,6 +131,11 @@ export function ProfileSheet({
               <h2 className="text-[18px] font-extrabold tracking-tight text-slate-900 truncate">
                 {ktp?.username ?? 'Player'}
               </h2>
+              {visibleTitlesSummary && (
+                <p className="text-[11px] font-bold text-amber-700 truncate">
+                  {visibleTitlesSummary}
+                </p>
+              )}
               {ktp && (() => {
                 const citizenCountry = ALL_COUNTRIES.find((c) => c.code === ktp.countryCode);
                 return (
@@ -197,17 +202,14 @@ export function ProfileSheet({
         </div>
 
         {/* Quick Menu Row: Kerja, Gajiku, Belajar, Gelar */}
-        {(onOpenJobs || onOpenGajiku) && (
+        {(onOpenJobs || onOpenGajiku || onOpenBelajar || onOpenGelar) && (
           <div className="px-4 pb-3 shrink-0 space-y-2">
             <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setSoonTab(null);
-                  onOpenJobs?.();
-                }}
+                onClick={() => onOpenJobs?.()}
                 className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
-                  activeSubMenu === 'kerja' && !soonTab
+                  activeSubMenu === 'kerja'
                     ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
                     : 'bg-teal-50/80 hover:bg-teal-100/80 text-teal-900 border-teal-200/80'
                 }`}
@@ -218,12 +220,9 @@ export function ProfileSheet({
 
               <button
                 type="button"
-                onClick={() => {
-                  setSoonTab(null);
-                  onOpenGajiku?.();
-                }}
+                onClick={() => onOpenGajiku?.()}
                 className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
-                  activeSubMenu === 'gajiku' && !soonTab
+                  activeSubMenu === 'gajiku'
                     ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                     : 'bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-900 border-emerald-200/80'
                 }`}
@@ -234,12 +233,9 @@ export function ProfileSheet({
 
               <button
                 type="button"
-                onClick={() => {
-                  setSoonTab(null);
-                  onOpenBelajar?.();
-                }}
+                onClick={() => onOpenBelajar?.()}
                 className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
-                  activeSubMenu === 'belajar' && !soonTab
+                  activeSubMenu === 'belajar'
                     ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
                     : 'bg-sky-50/70 hover:bg-sky-100/80 text-sky-900 border-sky-200/80'
                 }`}
@@ -250,11 +246,11 @@ export function ProfileSheet({
 
               <button
                 type="button"
-                onClick={() => setSoonTab((prev) => (prev === 'gelar' ? null : 'gelar'))}
+                onClick={() => onOpenGelar?.()}
                 className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
-                  soonTab === 'gelar'
+                  activeSubMenu === 'gelar'
                     ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                    : 'bg-amber-50/70 hover:bg-amber-100/80 text-amber-900 border-amber-200/80'
                 }`}
               >
                 <Trophy className="w-4 h-4 shrink-0" />
@@ -262,21 +258,7 @@ export function ProfileSheet({
               </button>
             </div>
 
-            {soonTab ? (
-              <div className="rounded-2xl bg-slate-50 border border-slate-200/90 px-3.5 py-3 flex items-center gap-3 animate-fade-in">
-                <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-amber-100 text-amber-700">
-                  <Trophy className="w-4.5 h-4.5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[13px] font-extrabold text-slate-900">
-                    Gelar
-                  </p>
-                  <p className="text-[11.5px] font-semibold text-slate-500">
-                    Segera hadir
-                  </p>
-                </div>
-              </div>
-            ) : (activeShift || walletCurrency) ? (
+            {(activeShift || walletCurrency) && (
               <p className="px-1 text-[11px] font-semibold text-teal-700 truncate tabular-nums">
                 {activeShift
                   ? `Shift aktif: ${JOB_BY_ID[activeShift.jobId]?.name ?? 'Bekerja'}`
@@ -284,7 +266,7 @@ export function ProfileSheet({
                     ? `Dompet: ${formatWalletAmount(walletAmount, walletCurrency)}`
                     : null}
               </p>
-            ) : null}
+            )}
           </div>
         )}
 
