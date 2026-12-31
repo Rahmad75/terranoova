@@ -1,0 +1,6 @@
+{
+  "name": "Terranoova",
+  "description": "Game peta dunia interaktif Terranoova — jelajahi 195 negara dari skala dunia hingga jalan dan gedung 3D secara real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
