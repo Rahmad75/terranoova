@@ -5,7 +5,7 @@ import type { Country } from '../data/countries';
 
 const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 const DEFAULT_CENTER: [number, number] = [108, 6];
-const DEFAULT_ZOOM = 1.65;
+const DEFAULT_ZOOM = 2;
 
 // Vite pre-bundles maplibre-gl into .vite/deps/, breaking its default relative worker lookup.
 if (typeof window !== 'undefined') {
@@ -73,9 +73,9 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     'interpolate',
     ['linear'],
     ['zoom'],
-    13.5,
-    0,
     14.5,
+    0,
+    15.2,
     buildingHeight,
   ];
 
@@ -83,9 +83,9 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     'interpolate',
     ['linear'],
     ['zoom'],
-    13.5,
-    0,
     14.5,
+    0,
+    15.2,
     buildingMinHeight,
   ];
 
@@ -94,24 +94,24 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     ['linear'],
     buildingHeight,
     0,
-    '#ece7de',
-    18,
-    '#e4dfd7',
-    45,
-    '#d9e2ea',
-    95,
-    '#c7d7e6',
-    160,
-    '#b5cadc',
+    '#f3e5cf',
+    20,
+    '#f0c9a6',
+    60,
+    '#e8a87c',
+    120,
+    '#d98c6a',
+    200,
+    '#7fb5a8',
   ];
 
   if (existing3D) {
     try {
-      map.setLayerZoomRange(existing3D.id, 13.5, 24);
+      map.setLayerZoomRange(existing3D.id, 14.5, 24);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-color', colorExpr);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-height', heightExpr);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-base', baseExpr);
-      map.setPaintProperty(existing3D.id, 'fill-extrusion-opacity', 0.9);
+      map.setPaintProperty(existing3D.id, 'fill-extrusion-opacity', 0.95);
       map.setPaintProperty(existing3D.id, 'fill-extrusion-vertical-gradient', true);
     } catch {
       // Fallback: leave style defaults intact if any expression is unsupported
@@ -140,13 +140,13 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
       type: 'fill-extrusion',
       source: sourceId,
       'source-layer': 'building',
-      minzoom: 13.5,
+      minzoom: 14.5,
       filter: ['!=', ['get', 'hide_3d'], true],
       paint: {
         'fill-extrusion-color': colorExpr,
         'fill-extrusion-height': heightExpr,
         'fill-extrusion-base': baseExpr,
-        'fill-extrusion-opacity': 0.9,
+        'fill-extrusion-opacity': 0.95,
         'fill-extrusion-vertical-gradient': true,
       },
     },
@@ -180,8 +180,8 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
       style: OPENFREEMAP_LIBERTY_STYLE,
       center: DEFAULT_CENTER,
       zoom: window.innerWidth >= 768 ? 2.1 : DEFAULT_ZOOM,
-      minZoom: 1,
-      maxZoom: 20,
+      minZoom: 2,
+      maxZoom: 18,
       pitch: 0,
       maxPitch: 68,
       bearing: 0,
@@ -218,7 +218,13 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     });
 
     map.on('zoom', () => {
-      setZoomLevel(map.getZoom());
+      const z = map.getZoom();
+      setZoomLevel(z);
+      if (markerRef.current) {
+        const el = markerRef.current.getElement();
+        el.style.opacity = z <= 10 ? '1' : '0';
+        el.style.visibility = z <= 10 ? 'visible' : 'hidden';
+      }
     });
 
     map.on('pitch', () => {
@@ -244,7 +250,7 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [retryCount]);
 
-  // Fly to selected country and place clean pin marker
+  // Fly to selected country's capital and place clean pin marker (visible only at zoom <= 10)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -254,21 +260,23 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
 
     if (!selectedCountry) return;
 
-    const targetPitch = selectedCountry.pitch ?? 0;
+    const targetCenter: [number, number] = selectedCountry.capitalInfo?.latlng
+      ? [selectedCountry.capitalInfo.latlng[1], selectedCountry.capitalInfo.latlng[0]]
+      : selectedCountry.center;
 
     map.flyTo({
-      center: selectedCountry.center,
-      zoom: selectedCountry.zoom,
-      pitch: targetPitch,
-      bearing: 0,
-      duration: 1550,
+      center: targetCenter,
+      zoom: 13,
+      pitch: 50,
+      bearing: -20,
+      duration: 3500,
       essential: true,
-      curve: 1.35,
     });
 
     const el = document.createElement('div');
     el.className = 'terranoova-country-marker';
-    el.style.cssText = 'position:relative;display:flex;align-items:center;justify-content:center;pointer-events:none;';
+    const isVisible = map.getZoom() <= 10;
+    el.style.cssText = `position:relative;display:flex;align-items:center;justify-content:center;pointer-events:none;transition:opacity 0.25s ease, visibility 0.25s ease;opacity:${isVisible ? '1' : '0'};visibility:${isVisible ? 'visible' : 'hidden'};`;
 
     const pulse = document.createElement('span');
     pulse.className = 'animate-pin-pulse';
@@ -294,7 +302,7 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     el.appendChild(badge);
 
     markerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
-      .setLngLat(selectedCountry.center)
+      .setLngLat(targetCenter)
       .addTo(map);
   }, [selectedCountry]);
 
@@ -334,10 +342,8 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     if (map.getPitch() >= 18) {
       map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
     } else {
-      const currentZoom = map.getZoom();
       map.easeTo({
-        pitch: 56,
-        zoom: currentZoom < 14.5 ? currentZoom : currentZoom,
+        pitch: 50,
         duration: 600,
       });
     }
@@ -351,7 +357,7 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     setRetryCount((prev) => prev + 1);
   }, []);
 
-  const isStreetLevel = zoomLevel >= 13.5;
+  const isStreetLevel = zoomLevel >= 14.5;
 
   return (
     <div className="relative w-full h-full bg-[#dceef8]">
