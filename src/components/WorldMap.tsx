@@ -52,6 +52,7 @@ interface WorldMapProps {
   onMapInteract?: () => void;
   onFlyEnd?: (country: Country) => void;
   onBuildingTap?: (info: TappedBuildingInfo) => void;
+  onHouseLabelTap?: () => void;
   onMapReady?: (map: maplibregl.Map | null) => void;
 }
 
@@ -487,6 +488,7 @@ export function WorldMap({
   onMapInteract,
   onFlyEnd,
   onBuildingTap,
+  onHouseLabelTap,
   onMapReady,
 }: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -501,6 +503,8 @@ export function WorldMap({
   onFlyEndRef.current = onFlyEnd;
   const onBuildingTapRef = useRef(onBuildingTap);
   onBuildingTapRef.current = onBuildingTap;
+  const onHouseLabelTapRef = useRef(onHouseLabelTap);
+  onHouseLabelTapRef.current = onHouseLabelTap;
   const onMapReadyRef = useRef(onMapReady);
   onMapReadyRef.current = onMapReady;
   const houseRef = useRef(house);
@@ -1104,9 +1108,15 @@ export function WorldMap({
       labelEl.style.cssText =
         'pointer-events:none;display:flex;flex-direction:column;align-items:center;transform:translateY(-8px);';
 
-      const pill = document.createElement('div');
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.setAttribute('aria-label', `Rumah ${ktpUsername || 'Player'} Lv.${house.level}`);
       pill.style.cssText =
-        'display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:9999px;background:rgba(255,255,255,0.96);border:1.5px solid #059669;box-shadow:0 5px 16px rgba(15,23,42,0.18);white-space:nowrap;font-family:"Plus Jakarta Sans",sans-serif;';
+        'pointer-events:auto;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:9999px;background:rgba(255,255,255,0.97);border:1.5px solid #059669;box-shadow:0 5px 16px rgba(15,23,42,0.18);white-space:nowrap;font-family:"Plus Jakarta Sans",sans-serif;transition:transform 0.15s ease;';
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onHouseLabelTapRef.current?.();
+      });
 
       const dot = document.createElement('span');
       dot.style.cssText = `width:8px;height:8px;border-radius:9999px;background:${def.roofColor};display:inline-block;flex-shrink:0;`;
@@ -1125,7 +1135,7 @@ export function WorldMap({
       pill.appendChild(lvl);
 
       const stem = document.createElement('div');
-      stem.style.cssText = 'width:2px;height:12px;background:#059669;opacity:0.85;';
+      stem.style.cssText = 'width:2px;height:12px;background:#059669;opacity:0.85;pointer-events:none;';
 
       labelEl.appendChild(pill);
       labelEl.appendChild(stem);

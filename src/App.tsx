@@ -10,6 +10,7 @@ import {
 } from './components/BuildingClaimPopup';
 import { ChatDrawer } from './components/ChatDrawer';
 import { CountryInfoPanel } from './components/CountryInfoPanel';
+import { HouseMarkerPopup } from './components/HouseMapLinks';
 import { HouseSheet } from './components/HouseSheet';
 import { HouseSuggestionPanel } from './components/HouseSuggestionPanel';
 import { KtpOnboardingModal } from './components/KtpOnboardingModal';
@@ -120,6 +121,7 @@ export default function App() {
 
   const [tappedBuilding, setTappedBuilding] = useState<TappedBuildingInfo | null>(null);
   const [wrongCountryName, setWrongCountryName] = useState<string | null>(null);
+  const [isHousePopupOpen, setIsHousePopupOpen] = useState(false);
 
   const [suggestions, setSuggestions] = useState<HouseSuggestion[]>([]);
   const [isScanningSuggestions, setIsScanningSuggestions] = useState(false);
@@ -306,6 +308,7 @@ export default function App() {
   const clearBuildingPopup = useCallback(() => {
     setTappedBuilding(null);
     setWrongCountryName(null);
+    setIsHousePopupOpen(false);
   }, []);
 
   const handleMapReady = useCallback((map: maplibregl.Map | null) => {
@@ -817,9 +820,18 @@ export default function App() {
         flyToHouseTrigger={flyToHouseTrigger}
         onFlyEnd={handleFlyEnd}
         onBuildingTap={handleBuildingTap}
+        onHouseLabelTap={() => {
+          if (!house) return;
+          setIsCountryPanelOpen(false);
+          setTappedBuilding(null);
+          setWrongCountryName(null);
+          setActiveSuggestion(null);
+          setIsHousePopupOpen(true);
+        }}
         onMapReady={handleMapReady}
         onMapInteract={() => {
           if (notice) setNotice(null);
+          if (isHousePopupOpen) setIsHousePopupOpen(false);
         }}
       />
 
@@ -872,6 +884,21 @@ export default function App() {
         onClose={clearBuildingPopup}
       />
 
+      {/* House marker tap popup (shows house name, level, city, country + Google Maps & Street View) */}
+      <HouseMarkerPopup
+        house={
+          isHousePopupOpen &&
+          house &&
+          !isWorldSheetOpen &&
+          !isProfileOpen &&
+          !isHouseOpen &&
+          !isChatOpen
+            ? house
+            : null
+        }
+        onClose={() => setIsHousePopupOpen(false)}
+      />
+
       {/* Country Info & Passport Stamp Panel (appears after flyTo lands at capital) */}
       <CountryInfoPanel
         country={selectedCountry}
@@ -879,6 +906,7 @@ export default function App() {
           isCountryPanelOpen &&
           !activeSuggestion &&
           !hasBuildingPopup &&
+          !isHousePopupOpen &&
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isHouseOpen &&

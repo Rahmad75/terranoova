@@ -35,6 +35,7 @@ import {
   type PlayerHouse,
 } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
+import { HouseExternalLinks } from './HouseMapLinks';
 import { HouseModelPreview } from './HouseModelPreview';
 
 interface HouseSheetProps {
@@ -430,6 +431,8 @@ export function HouseSheet({
                     </div>
                   </div>
                 </div>
+
+                <HouseExternalLinks house={house} />
               </div>
 
               {/* Construction / Upgrade Section */}
