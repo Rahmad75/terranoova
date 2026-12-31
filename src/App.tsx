@@ -471,7 +471,8 @@ export default function App() {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 2800);
+    const isErr = notice.startsWith('Gagal');
+    const timer = window.setTimeout(() => setNotice(null), isErr ? 5500 : 2800);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -1445,17 +1446,20 @@ export default function App() {
   );
 
   const handleTakeExpeditionOrder = useCallback(
-    async (order: ExpeditionOrder): Promise<boolean> => {
+    async (order: ExpeditionOrder): Promise<{ ok: boolean; error?: string }> => {
       if (!authUser || !ktp || !house) {
-        setNotice('Buat KTP dan klaim rumah dulu sebelum mengambil order.');
-        return false;
+        const msg = 'Buat KTP dan klaim rumah dulu sebelum mengambil order.';
+        setNotice(`Gagal mengambil order: ${msg}`);
+        return { ok: false, error: msg };
       }
       if (activeExpedition) {
-        setNotice('Selesaikan atau batalkan perjalanan yang sedang aktif dulu.');
-        return false;
+        const msg = 'Selesaikan atau batalkan perjalanan yang sedang aktif dulu.';
+        setNotice(`Gagal mengambil order: ${msg}`);
+        return { ok: false, error: msg };
       }
       const cur = walletCurrency || getCountryCurrencyCode(ktp.countryCode);
       try {
+        // 1. Ambil rute OSRM (overview=simplified, geometries=polyline, timeout 8s) dengan cadangan garis lurus.
         const resolved = await resolveExpeditionRoute({
           order,
           garageLng: house.lng,
@@ -1476,18 +1480,28 @@ export default function App() {
           isRental: order.isRental,
           startedAt: Date.now(),
           durationSec: resolved.durationSec,
+          routePolyline: resolved.routePolyline,
           route: resolved.route,
         };
+        // 2. Simpan ke Firestore dengan merge (hanya routePolyline string, tanpa nested array).
         const res = await startExpeditionInCloud(authUser.uid, newTrip);
         if (!res.ok) {
           if (res.reason === 'trip_active' && res.existingTrip) {
             setActiveExpedition(res.existingTrip);
-            setNotice('Kamu masih memiliki perjalanan Ekspedisi aktif.');
-          } else if (res.reason === 'house_required') {
-            setNotice('Klaim rumah dulu sebagai garasi Ekspedisi.');
+            const msg = 'Kamu masih memiliki perjalanan Ekspedisi aktif.';
+            setNotice(`Gagal mengambil order: ${msg}`);
+            return { ok: false, error: msg };
           }
-          return false;
+          if (res.reason === 'house_required') {
+            const msg = 'Klaim rumah dulu sebagai garasi Ekspedisi.';
+            setNotice(`Gagal mengambil order: ${msg}`);
+            return { ok: false, error: msg };
+          }
+          const msg = 'Profil pemain tidak ditemukan di cloud.';
+          setNotice(`Gagal mengambil order: ${msg}`);
+          return { ok: false, error: msg };
         }
+        // 3. Setelah berhasil tersimpan: tutup papan order, gambar rute & truk, terbang kamera ke truk, munculkan bilah perjalanan.
         markOrderIdTaken(authUser.uid, order.boardWindow, order.orderId);
         setExpeditionBoardWindow(getBoardWindowIndex(Date.now()));
         setActiveExpedition(res.trip);
@@ -1498,10 +1512,20 @@ export default function App() {
             ? `Order ${order.cargo} dimulai (rute lurus cadangan).`
             : `Order ${order.cargo} menuju ${order.toCity} dimulai!`,
         );
-        return true;
-      } catch {
-        setNotice('Gagal memulai perjalanan Ekspedisi. Coba lagi.');
-        return false;
+        return { ok: true };
+      } catch (err) {
+        let message = err instanceof Error ? err.message : String(err);
+        try {
+          const parsed = JSON.parse(message) as { error?: string };
+          if (parsed && typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
+            message = parsed.error;
+          }
+        } catch {
+          // keep original error string
+        }
+        console.error('Gagal mengambil order Ekspedisi:', err);
+        setNotice(`Gagal mengambil order: ${message}`);
+        return { ok: false, error: message };
       }
     },
     [authUser, ktp, house, activeExpedition, walletCurrency],
@@ -1751,11 +1775,15 @@ export default function App() {
         onOpenStatus={handleOpenStatusFromTopBar}
       />
 
-      {/* Subtle transient notice */}
+      {/* Subtle transient notice (above z-50 sheets so errors are never hidden) */}
       {notice && (
         <div
-          role="status"
-          className="fixed bottom-32 left-1/2 -translate-x-1/2 z-40 max-w-[90vw] px-4 py-2.5 rounded-2xl bg-slate-900/88 text-white text-[12px] font-semibold shadow-lg backdrop-blur-sm animate-fade-in whitespace-nowrap truncate pointer-events-none"
+          role={notice.startsWith('Gagal') ? 'alert' : 'status'}
+          className={`fixed bottom-32 left-1/2 -translate-x-1/2 z-[70] max-w-[92vw] px-4 py-2.5 rounded-2xl text-white text-[12px] font-semibold shadow-lg backdrop-blur-sm animate-fade-in pointer-events-none break-words text-center ${
+            notice.startsWith('Gagal')
+              ? 'bg-rose-600/95'
+              : 'bg-slate-900/88 whitespace-nowrap truncate'
+          }`}
         >
           {notice}
         </div>

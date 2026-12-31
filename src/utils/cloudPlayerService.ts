@@ -80,7 +80,9 @@ import {
   getExpeditionVehicleCostLocal,
   sanitizeActiveExpedition,
   sanitizeExpeditionVehicle,
+  serializeExpeditionForFirestore,
   type ActiveExpedition,
+  type CloudExpeditionDoc,
   type ExpeditionVehicleId,
 } from '../data/expedition';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
@@ -193,7 +195,7 @@ export interface CloudUserDoc {
   status?: PlayerStatus;
   expeditionVehicle?: ExpeditionVehicleId | null;
   expeditionTotalOrders?: number;
-  expedition?: ActiveExpedition | null;
+  expedition?: CloudExpeditionDoc | ActiveExpedition | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1907,24 +1909,15 @@ export async function startExpeditionInCloud(
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
 
-  const sanitizedTrip: ActiveExpedition = {
-    ...(trip.orderId ? { orderId: truncate(trip.orderId, 120, `exp-${Date.now()}`) } : {}),
-    cargo: truncate(trip.cargo, 80, 'Paket'),
-    fromCity: truncate(trip.fromCity, 100, '-'),
-    toCity: truncate(trip.toCity, 100, '-'),
-    emptyKm: clamp(Number.isFinite(trip.emptyKm) ? trip.emptyKm : 0, 0, 50000),
-    deliveryKm: clamp(Number.isFinite(trip.deliveryKm) ? trip.deliveryKm : 1, 0.1, 50000),
-    payment: clamp(Math.round(Number.isFinite(trip.payment) ? trip.payment : 0), 0, 1000000000000),
-    cost: clamp(Math.round(Number.isFinite(trip.cost) ? trip.cost : 0), 0, 1000000000000),
-    net: clamp(Math.round(Number.isFinite(trip.net) ? trip.net : 0), -1000000000000, 1000000000000),
-    vehicle: trip.vehicle,
-    isRental: Boolean(trip.isRental),
-    startedAt: Math.floor(Math.max(0, trip.startedAt)),
-    durationSec: clamp(Math.round(Number.isFinite(trip.durationSec) ? trip.durationSec : 15), 10, 604800),
-    route: trip.route.slice(0, 200).map((pt) => ({
-      lng: clamp(Number(pt.lng), -180, 180),
-      lat: clamp(Number(pt.lat), -90, 90),
-    })),
+  const cloudTrip = serializeExpeditionForFirestore(trip);
+  if (!cloudTrip.routePolyline || cloudTrip.routePolyline.length < 2) {
+    throw new Error('Rute ekspedisi tidak valid (polyline kosong).');
+  }
+
+  const hydratedTrip: ActiveExpedition = {
+    ...trip,
+    ...cloudTrip,
+    route: trip.route,
   };
 
   try {
@@ -1944,13 +1937,13 @@ export async function startExpeditionInCloud(
       tx.set(
         userRef,
         {
-          expedition: sanitizedTrip,
+          expedition: cloudTrip,
           updatedAt: serverTimestamp(),
         },
         { merge: true },
       );
 
-      return { ok: true, trip: sanitizedTrip } as const;
+      return { ok: true, trip: hydratedTrip } as const;
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

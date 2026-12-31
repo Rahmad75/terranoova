@@ -117,8 +117,12 @@ export interface ActiveExpedition {
   isRental?: boolean;
   startedAt: number;
   durationSec: number;
+  routePolyline: string;
+  /** Decoded in-memory coordinates for rendering; NEVER written directly to Firestore. */
   route: RoutePoint[];
 }
+
+export type CloudExpeditionDoc = Omit<ActiveExpedition, 'route'>;
 
 export function getExpeditionVehicleCostLocal(
   vehicleId: ExpeditionVehicleId,
@@ -317,12 +321,87 @@ export function generateExpeditionOrders(params: {
   });
 }
 
-function buildStraightFallbackRoute(
+const OSRM_TIMEOUT_MS = 8000;
+const MAX_POLYLINE_LENGTH = 25000;
+
+function encodeSignedNumber(num: number): string {
+  let sgnNum = num < 0 ? ~(num << 1) : num << 1;
+  let encoded = '';
+  while (sgnNum >= 0x20) {
+    encoded += String.fromCharCode((0x20 | (sgnNum & 0x1f)) + 63);
+    sgnNum >>= 5;
+  }
+  encoded += String.fromCharCode(sgnNum + 63);
+  return encoded;
+}
+
+/** Standard Google/OSRM Encoded Polyline Algorithm (precision 1e5, [lat, lng] order). */
+export function encodePolyline(points: RoutePoint[]): string {
+  let encoded = '';
+  let prevLat = 0;
+  let prevLng = 0;
+  for (const pt of points) {
+    const lat = Math.round(Math.max(-90, Math.min(90, pt.lat)) * 1e5);
+    const lng = Math.round(Math.max(-180, Math.min(180, pt.lng)) * 1e5);
+    encoded += encodeSignedNumber(lat - prevLat);
+    encoded += encodeSignedNumber(lng - prevLng);
+    prevLat = lat;
+    prevLng = lng;
+  }
+  return encoded;
+}
+
+/** Decode standard Google/OSRM encoded polyline string (precision 1e5) into RoutePoint[]. */
+export function decodePolyline(encoded: string): RoutePoint[] {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const points: RoutePoint[] = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  const len = encoded.length;
+
+  while (index < len) {
+    let shift = 0;
+    let result = 0;
+    let byte = 0;
+    do {
+      if (index >= len) return points;
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    const dLat = result & 1 ? ~(result >> 1) : result >> 1;
+    lat += dLat;
+
+    shift = 0;
+    result = 0;
+    do {
+      if (index >= len) return points;
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    const dLng = result & 1 ? ~(result >> 1) : result >> 1;
+    lng += dLng;
+
+    const ptLat = lat / 1e5;
+    const ptLng = lng / 1e5;
+    if (Number.isFinite(ptLat) && Number.isFinite(ptLng) && ptLat >= -90 && ptLat <= 90 && ptLng >= -180 && ptLng <= 180) {
+      points.push({
+        lng: Number(ptLng.toFixed(5)),
+        lat: Number(ptLat.toFixed(5)),
+      });
+    }
+  }
+  return points;
+}
+
+function buildStraightSegment(
   fromLng: number,
   fromLat: number,
   toLng: number,
   toLat: number,
-  steps = 24,
+  steps = 12,
 ): RoutePoint[] {
   const pts: RoutePoint[] = [];
   for (let i = 0; i <= steps; i++) {
@@ -335,28 +414,57 @@ function buildStraightFallbackRoute(
   return pts;
 }
 
-function downsampleRoute(rawCoords: Array<[number, number]>, maxPoints = 160): RoutePoint[] {
-  if (rawCoords.length <= maxPoints) {
-    return rawCoords.map(([lng, lat]) => ({
-      lng: Number(lng.toFixed(5)),
-      lat: Number(lat.toFixed(5)),
-    }));
+function buildGaragePickupDeliveryFallback(
+  garageLng: number,
+  garageLat: number,
+  fromLng: number,
+  fromLat: number,
+  toLng: number,
+  toLat: number,
+): RoutePoint[] {
+  const leg1Dist = haversineKm(garageLng, garageLat, fromLng, fromLat);
+  const leg2 = buildStraightSegment(fromLng, fromLat, toLng, toLat, 16);
+  if (leg1Dist < 0.05) {
+    return leg2;
   }
+  const leg1 = buildStraightSegment(garageLng, garageLat, fromLng, fromLat, 8);
+  return [...leg1, ...leg2.slice(1)];
+}
+
+function downsamplePoints(rawPoints: RoutePoint[], maxPoints = 180): RoutePoint[] {
+  if (rawPoints.length <= maxPoints) return rawPoints;
   const sampled: RoutePoint[] = [];
-  const step = (rawCoords.length - 1) / (maxPoints - 1);
+  const step = (rawPoints.length - 1) / (maxPoints - 1);
   for (let i = 0; i < maxPoints - 1; i++) {
-    const [lng, lat] = rawCoords[Math.floor(i * step)];
-    sampled.push({
-      lng: Number(lng.toFixed(5)),
-      lat: Number(lat.toFixed(5)),
-    });
+    sampled.push(rawPoints[Math.floor(i * step)]);
   }
-  const last = rawCoords[rawCoords.length - 1];
-  sampled.push({
-    lng: Number(last[0].toFixed(5)),
-    lat: Number(last[1].toFixed(5)),
-  });
+  sampled.push(rawPoints[rawPoints.length - 1]);
   return sampled;
+}
+
+function mergeRoutesAvoidingDuplicateJoin(first: RoutePoint[], second: RoutePoint[]): RoutePoint[] {
+  if (first.length === 0) return second;
+  if (second.length === 0) return first;
+  const lastA = first[first.length - 1];
+  const firstB = second[0];
+  if (haversineKm(lastA.lng, lastA.lat, firstB.lng, firstB.lat) < 0.02) {
+    return [...first, ...second.slice(1)];
+  }
+  return [...first, ...second];
+}
+
+function ensureCompactPolyline(points: RoutePoint[]): { route: RoutePoint[]; routePolyline: string } {
+  let working = points;
+  let poly = encodePolyline(working);
+  if (poly.length > MAX_POLYLINE_LENGTH) {
+    working = downsamplePoints(working, 180);
+    poly = encodePolyline(working);
+  }
+  if (poly.length > MAX_POLYLINE_LENGTH) {
+    working = downsamplePoints(working, 80);
+    poly = encodePolyline(working);
+  }
+  return { route: working, routePolyline: poly };
 }
 
 async function fetchOsrmSegment(
@@ -364,12 +472,12 @@ async function fetchOsrmSegment(
   fromLat: number,
   toLng: number,
   toLat: number,
-  timeoutMs = 5500,
-): Promise<{ distanceKm: number; durationSec: number; coords: Array<[number, number]> } | null> {
+  timeoutMs = OSRM_TIMEOUT_MS,
+): Promise<{ distanceKm: number; durationSec: number; points: RoutePoint[] } | null> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const url = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson`;
+    const url = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=simplified&geometries=polyline`;
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) return null;
     const data = (await res.json()) as {
@@ -377,16 +485,17 @@ async function fetchOsrmSegment(
       routes?: Array<{
         distance?: number;
         duration?: number;
-        geometry?: { coordinates?: Array<[number, number]> };
+        geometry?: string;
       }>;
     };
     if (data.code !== 'Ok' || !data.routes?.length) return null;
     const route = data.routes[0];
-    const coords = route.geometry?.coordinates;
-    if (!Array.isArray(coords) || coords.length < 2) return null;
+    if (typeof route.geometry !== 'string' || route.geometry.length < 2) return null;
+    const points = decodePolyline(route.geometry);
+    if (points.length < 2) return null;
     const distanceKm = Math.max(0.1, (route.distance ?? 0) / 1000);
     const durationSec = Math.max(60, route.duration ?? 60);
-    return { distanceKm, durationSec, coords };
+    return { distanceKm, durationSec, points };
   } catch {
     return null;
   } finally {
@@ -401,6 +510,7 @@ export async function resolveExpeditionRoute(params: {
   currencyCode: string;
 }): Promise<{
   route: RoutePoint[];
+  routePolyline: string;
   emptyKm: number;
   deliveryKm: number;
   durationSec: number;
@@ -410,12 +520,13 @@ export async function resolveExpeditionRoute(params: {
   usedFallback: boolean;
 }> {
   const { order, garageLng, garageLat, currencyCode } = params;
+  const garageToPickupKm = haversineKm(garageLng, garageLat, order.fromLng, order.fromLat);
 
   const [emptyRes, deliveryRes] = await Promise.all([
-    haversineKm(garageLng, garageLat, order.fromLng, order.fromLat) < 0.3
-      ? Promise.resolve({ distanceKm: 0, durationSec: 0, coords: [] as Array<[number, number]> })
-      : fetchOsrmSegment(garageLng, garageLat, order.fromLng, order.fromLat, 4500),
-    fetchOsrmSegment(order.fromLng, order.fromLat, order.toLng, order.toLat, 6000),
+    garageToPickupKm < 0.3
+      ? Promise.resolve({ distanceKm: 0, durationSec: 0, points: [] as RoutePoint[] })
+      : fetchOsrmSegment(garageLng, garageLat, order.fromLng, order.fromLat, OSRM_TIMEOUT_MS),
+    fetchOsrmSegment(order.fromLng, order.fromLat, order.toLng, order.toLat, OSRM_TIMEOUT_MS),
   ]);
 
   const emptyKm = emptyRes
@@ -424,20 +535,38 @@ export async function resolveExpeditionRoute(params: {
 
   let deliveryKm = order.deliveryKm;
   let realDurationSec = (deliveryKm / 62) * 3600;
-  let route: RoutePoint[];
+  let rawRoute: RoutePoint[];
   let usedFallback = false;
 
   if (deliveryRes) {
     deliveryKm = Math.max(1, Math.round(deliveryRes.distanceKm * 10) / 10);
     realDurationSec = deliveryRes.durationSec;
-    route = downsampleRoute(deliveryRes.coords, 160);
+    if (emptyRes && emptyRes.points.length >= 2) {
+      rawRoute = mergeRoutesAvoidingDuplicateJoin(emptyRes.points, deliveryRes.points);
+    } else if (garageToPickupKm >= 0.3) {
+      const straightEmpty = buildStraightSegment(garageLng, garageLat, order.fromLng, order.fromLat, 6);
+      rawRoute = mergeRoutesAvoidingDuplicateJoin(straightEmpty, deliveryRes.points);
+    } else {
+      rawRoute = deliveryRes.points;
+    }
   } else {
     usedFallback = true;
-    deliveryKm = Math.max(1, Math.round(haversineKm(order.fromLng, order.fromLat, order.toLng, order.toLat) * 10) / 10);
+    deliveryKm = Math.max(
+      1,
+      Math.round(haversineKm(order.fromLng, order.fromLat, order.toLng, order.toLat) * 10) / 10,
+    );
     realDurationSec = (deliveryKm / 62) * 3600;
-    route = buildStraightFallbackRoute(order.fromLng, order.fromLat, order.toLng, order.toLat, 24);
+    rawRoute = buildGaragePickupDeliveryFallback(
+      garageLng,
+      garageLat,
+      order.fromLng,
+      order.fromLat,
+      order.toLng,
+      order.toLat,
+    );
   }
 
+  const { route, routePolyline } = ensureCompactPolyline(rawRoute);
   const durationSec = Math.max(15, Math.round(realDurationSec / EXPEDITION_TIME_COMPRESSION));
   const finance = calculateExpeditionFinance({
     emptyKm,
@@ -449,6 +578,7 @@ export async function resolveExpeditionRoute(params: {
 
   return {
     route,
+    routePolyline,
     emptyKm,
     deliveryKm,
     durationSec,
@@ -490,7 +620,7 @@ export function getExpeditionProgressState(
   const remainingKm = Math.max(0, Math.round(trip.deliveryKm * (1 - progress) * 10) / 10);
   const isFinished = progress >= 1;
 
-  const pts = trip.route;
+  const pts = getExpeditionRoutePoints(trip);
   if (!pts || pts.length === 0) {
     return { progress, lng: 0, lat: 0, bearingDeg: 0, remainingKm, remainingMs, isFinished };
   }
@@ -561,6 +691,78 @@ export function sanitizeExpeditionVehicle(raw: unknown): ExpeditionVehicleId | n
   return null;
 }
 
+function parseRoutePointsFromArray(rawList: unknown): RoutePoint[] {
+  if (!Array.isArray(rawList)) return [];
+  const route: RoutePoint[] = [];
+  for (const pt of rawList) {
+    if (Array.isArray(pt) && pt.length >= 2) {
+      const lng = Number(pt[0]);
+      const lat = Number(pt[1]);
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        route.push({
+          lng: Math.max(-180, Math.min(180, lng)),
+          lat: Math.max(-90, Math.min(90, lat)),
+        });
+      }
+    } else if (
+      pt &&
+      typeof pt === 'object' &&
+      typeof (pt as RoutePoint).lng === 'number' &&
+      Number.isFinite((pt as RoutePoint).lng) &&
+      typeof (pt as RoutePoint).lat === 'number' &&
+      Number.isFinite((pt as RoutePoint).lat)
+    ) {
+      route.push({
+        lng: Math.max(-180, Math.min(180, (pt as RoutePoint).lng)),
+        lat: Math.max(-90, Math.min(90, (pt as RoutePoint).lat)),
+      });
+    }
+    if (route.length >= 400) break;
+  }
+  return route;
+}
+
+export function getExpeditionRoutePoints(trip: ActiveExpedition): RoutePoint[] {
+  if (Array.isArray(trip.route) && trip.route.length >= 2) {
+    return trip.route;
+  }
+  if (typeof trip.routePolyline === 'string' && trip.routePolyline.length >= 2) {
+    return decodePolyline(trip.routePolyline);
+  }
+  return [];
+}
+
+/** Build flat Firestore payload using single-string routePolyline (never nested arrays). */
+export function serializeExpeditionForFirestore(trip: ActiveExpedition): CloudExpeditionDoc {
+  const sourcePoints = getExpeditionRoutePoints(trip);
+  const compact =
+    typeof trip.routePolyline === 'string' &&
+    trip.routePolyline.length >= 2 &&
+    trip.routePolyline.length <= MAX_POLYLINE_LENGTH
+      ? trip.routePolyline
+      : ensureCompactPolyline(sourcePoints).routePolyline;
+
+  const docData: CloudExpeditionDoc = {
+    ...(typeof trip.orderId === 'string' && trip.orderId.trim().length > 0
+      ? { orderId: trip.orderId.trim().slice(0, 120) }
+      : {}),
+    cargo: (trip.cargo || 'Paket').trim().slice(0, 80) || 'Paket',
+    fromCity: (trip.fromCity || '-').trim().slice(0, 100) || '-',
+    toCity: (trip.toCity || '-').trim().slice(0, 100) || '-',
+    emptyKm: Math.max(0, Math.min(50000, Number.isFinite(trip.emptyKm) ? trip.emptyKm : 0)),
+    deliveryKm: Math.max(0.1, Math.min(50000, Number.isFinite(trip.deliveryKm) ? trip.deliveryKm : 1)),
+    payment: Math.max(0, Math.min(1000000000000, Math.round(Number.isFinite(trip.payment) ? trip.payment : 0))),
+    cost: Math.max(0, Math.min(1000000000000, Math.round(Number.isFinite(trip.cost) ? trip.cost : 0))),
+    net: Math.max(-1000000000000, Math.min(1000000000000, Math.round(Number.isFinite(trip.net) ? trip.net : 0))),
+    vehicle: trip.vehicle,
+    isRental: Boolean(trip.isRental),
+    startedAt: Math.floor(Math.max(0, Number.isFinite(trip.startedAt) ? trip.startedAt : Date.now())),
+    durationSec: Math.max(10, Math.min(604800, Math.round(Number.isFinite(trip.durationSec) ? trip.durationSec : 15))),
+    routePolyline: compact,
+  };
+  return docData;
+}
+
 export function sanitizeActiveExpedition(raw: unknown): ActiveExpedition | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -583,31 +785,35 @@ export function sanitizeActiveExpedition(raw: unknown): ActiveExpedition | null 
     typeof r.startedAt !== 'number' ||
     !Number.isFinite(r.startedAt) ||
     typeof r.durationSec !== 'number' ||
-    !Number.isFinite(r.durationSec) ||
-    !Array.isArray(r.route) ||
-    r.route.length < 2
+    !Number.isFinite(r.durationSec)
   ) {
     return null;
   }
 
-  const route: RoutePoint[] = [];
-  for (const pt of r.route) {
-    if (
-      pt &&
-      typeof pt === 'object' &&
-      typeof (pt as RoutePoint).lng === 'number' &&
-      Number.isFinite((pt as RoutePoint).lng) &&
-      typeof (pt as RoutePoint).lat === 'number' &&
-      Number.isFinite((pt as RoutePoint).lat)
-    ) {
-      route.push({
-        lng: Math.max(-180, Math.min(180, (pt as RoutePoint).lng)),
-        lat: Math.max(-90, Math.min(90, (pt as RoutePoint).lat)),
-      });
+  let route: RoutePoint[] = [];
+  let routePolyline = '';
+
+  if (typeof r.routePolyline === 'string' && r.routePolyline.length >= 2) {
+    route = decodePolyline(r.routePolyline);
+    routePolyline = r.routePolyline;
+  } else if (typeof r.routeJson === 'string' && r.routeJson.length >= 4) {
+    try {
+      const parsed = JSON.parse(r.routeJson);
+      route = parseRoutePointsFromArray(parsed);
+      if (route.length >= 2) {
+        routePolyline = ensureCompactPolyline(route).routePolyline;
+      }
+    } catch {
+      route = [];
     }
-    if (route.length >= 200) break;
+  } else if (Array.isArray(r.route)) {
+    route = parseRoutePointsFromArray(r.route);
+    if (route.length >= 2) {
+      routePolyline = ensureCompactPolyline(route).routePolyline;
+    }
   }
-  if (route.length < 2) return null;
+
+  if (route.length < 2 || routePolyline.length < 2) return null;
 
   return {
     ...(typeof r.orderId === 'string' && r.orderId.length > 0 ? { orderId: r.orderId } : {}),
@@ -622,7 +828,8 @@ export function sanitizeActiveExpedition(raw: unknown): ActiveExpedition | null 
     vehicle,
     isRental: typeof r.isRental === 'boolean' ? r.isRental : false,
     startedAt: Math.floor(r.startedAt),
-    durationSec: Math.max(15, Math.round(r.durationSec)),
+    durationSec: Math.max(10, Math.round(r.durationSec)),
+    routePolyline,
     route,
   };
 }

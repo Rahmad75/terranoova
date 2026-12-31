@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import * as maplibregl from 'maplibre-gl';
-import { getExpeditionProgressState, type ActiveExpedition } from '../data/expedition';
+import {
+  getExpeditionProgressState,
+  getExpeditionRoutePoints,
+  type ActiveExpedition,
+} from '../data/expedition';
 
 const ROUTE_SOURCE_ID = 'terranoova-expedition-route-source';
 const ROUTE_CASING_LAYER_ID = 'terranoova-expedition-route-casing';
@@ -76,6 +80,7 @@ export function ExpeditionMapLayer({
   onAutoUnfollowRef.current = onAutoUnfollow;
   const tripRef = useRef(trip);
   tripRef.current = trip;
+  const lastFlownTripKeyRef = useRef<string | null>(null);
 
   // Release camera lock automatically when player drags the map manually
   useEffect(() => {
@@ -96,12 +101,13 @@ export function ExpeditionMapLayer({
     if (!map) return;
 
     const syncRoute = () => {
-      if (!trip || trip.route.length < 2) {
+      const routePoints = trip ? getExpeditionRoutePoints(trip) : [];
+      if (!trip || routePoints.length < 2) {
         removeRouteLayers(map);
         return;
       }
 
-      const coordinates = trip.route.map((pt) => [pt.lng, pt.lat]);
+      const coordinates = routePoints.map((pt) => [pt.lng, pt.lat]);
       const lineGeoJson = {
         type: 'FeatureCollection' as const,
         features: [
@@ -116,8 +122,8 @@ export function ExpeditionMapLayer({
         ],
       };
 
-      const startPt = trip.route[0];
-      const endPt = trip.route[trip.route.length - 1];
+      const startPt = routePoints[0];
+      const endPt = routePoints[routePoints.length - 1];
       const endpointsGeoJson = {
         type: 'FeatureCollection' as const,
         features: [
@@ -186,22 +192,32 @@ export function ExpeditionMapLayer({
       }
     };
 
-    if (map.isStyleLoaded()) {
+    const ensureRouteSynced = () => {
+      if (!map.getSource(ROUTE_SOURCE_ID) || !map.getLayer(ROUTE_LINE_LAYER_ID)) {
+        syncRoute();
+      }
+    };
+
+    if (map.isStyleLoaded() || map.loaded()) {
       syncRoute();
     } else {
       map.once('load', syncRoute);
     }
     map.on('style.load', syncRoute);
+    map.on('styledata', ensureRouteSynced);
 
     return () => {
+      map.off('load', syncRoute);
       map.off('style.load', syncRoute);
+      map.off('styledata', ensureRouteSynced);
       removeRouteLayers(map);
     };
   }, [map, trip]);
 
   // Animate red truck marker along the route based on real elapsed time since startedAt
   useEffect(() => {
-    if (!map || !trip || trip.route.length < 2) {
+    const routePoints = trip ? getExpeditionRoutePoints(trip) : [];
+    if (!map || !trip || routePoints.length < 2) {
       markerRef.current?.remove();
       markerRef.current = null;
       truckIconRef.current = null;
@@ -243,7 +259,7 @@ export function ExpeditionMapLayer({
       }
     };
 
-    updateTick(true);
+    updateTick(false);
     const interval = window.setInterval(() => {
       updateTick(false);
     }, 300);
@@ -256,15 +272,27 @@ export function ExpeditionMapLayer({
     };
   }, [map, trip, username]);
 
-  // Smoothly focus camera when user taps "Ikuti Truk"
+  // Fly camera to truck once when a trip appears/reloads or when user enables "Ikuti Truk"
   useEffect(() => {
-    if (!map || !trip || !isFollowing) return;
+    if (!map || !trip) {
+      lastFlownTripKeyRef.current = null;
+      return;
+    }
+    const tripKey = `${trip.orderId ?? ''}-${trip.startedAt}`;
+    const isNewTrip = lastFlownTripKeyRef.current !== tripKey;
+    if (!isFollowing && !isNewTrip) return;
+
     const pos = getExpeditionProgressState(trip, Date.now());
-    map.easeTo({
+    if (!Number.isFinite(pos.lng) || !Number.isFinite(pos.lat) || (pos.lng === 0 && pos.lat === 0)) {
+      return;
+    }
+    lastFlownTripKeyRef.current = tripKey;
+    map.flyTo({
       center: [pos.lng, pos.lat],
       pitch: 46,
       zoom: Math.max(map.getZoom(), 11.8),
-      duration: 750,
+      duration: 900,
+      essential: true,
     });
   }, [map, trip, isFollowing]);
 

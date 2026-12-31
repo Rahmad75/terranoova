@@ -159,7 +159,7 @@
         },
         "expedition": {
           "type": "object",
-          "description": "Active Ekspedisi trip: { cargo, fromCity, toCity, emptyKm, deliveryKm, payment, cost, net, vehicle, isRental, startedAt, durationSec, route } or null."
+          "description": "Active Ekspedisi trip: { orderId?, cargo, fromCity, toCity, emptyKm, deliveryKm, payment, cost, net, vehicle, isRental, startedAt, durationSec, routePolyline } or null."
         },
         "createdAt": {
           "type": "string",

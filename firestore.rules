@@ -172,8 +172,7 @@ service cloud.firestore {
           'net',
           'vehicle',
           'startedAt',
-          'durationSec',
-          'route'
+          'durationSec'
         ])
         && ex.keys().hasOnly([
           'orderId',
@@ -189,6 +188,8 @@ service cloud.firestore {
           'isRental',
           'startedAt',
           'durationSec',
+          'routePolyline',
+          'routeJson',
           'route'
         ])
         && (!('orderId' in ex) || (ex.orderId is string && ex.orderId.size() <= 120))
@@ -204,8 +205,11 @@ service cloud.firestore {
         && (!('isRental' in ex) || ex.isRental is bool)
         && ex.startedAt is number && ex.startedAt >= 0
         && ex.durationSec is number && ex.durationSec >= 10 && ex.durationSec <= 604800
-        && ex.route is list && ex.route.size() >= 2 && ex.route.size() <= 200
-        && isValidHousePoint(ex.route[0])
+        && (
+          ('routePolyline' in ex && ex.routePolyline is string && ex.routePolyline.size() >= 2 && ex.routePolyline.size() <= 30000)
+          || ('routeJson' in ex && ex.routeJson is string && ex.routeJson.size() >= 4 && ex.routeJson.size() <= 30000)
+          || ('route' in ex && ex.route is list && ex.route.size() >= 2 && ex.route.size() <= 200 && isValidHousePoint(ex.route[0]))
+        )
       );
     }
 

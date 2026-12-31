@@ -77,15 +77,28 @@ export function ExpeditionHud({
         <button
           type="button"
           onClick={onOpenOrderBoard}
-          aria-label={`Buka papan Order Ekspedisi (${availableOrderCount} tersedia)`}
+          aria-label={
+            trip
+              ? `Buka perjalanan Ekspedisi aktif (${trip.cargo} ke ${trip.toCity})`
+              : `Buka papan Order Ekspedisi (${availableOrderCount} tersedia)`
+          }
           className="relative w-11 h-11 rounded-2xl bg-white/95 hover:bg-orange-50 text-orange-700 border border-orange-200/90 shadow-[0_6px_20px_rgba(15,23,42,0.13)] flex flex-col items-center justify-center transition-colors cursor-pointer"
         >
           <Package className="w-4 h-4 shrink-0" strokeWidth={2.3} />
           <span className="text-[9px] font-extrabold leading-none mt-0.5">Order</span>
-          {availableOrderCount > 0 && (
-            <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-black leading-none flex items-center justify-center border-2 border-white shadow-sm tabular-nums">
-              {availableOrderCount}
+          {trip ? (
+            <span
+              aria-hidden="true"
+              className="absolute -top-1.5 -right-1.5 w-[19px] h-[19px] rounded-full bg-red-600 text-white flex items-center justify-center border-2 border-white shadow-sm"
+            >
+              <Truck className="w-2.5 h-2.5" strokeWidth={2.6} />
             </span>
+          ) : (
+            availableOrderCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-black leading-none flex items-center justify-center border-2 border-white shadow-sm tabular-nums">
+                {availableOrderCount}
+              </span>
+            )
           )}
         </button>
 
