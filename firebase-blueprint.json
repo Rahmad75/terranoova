@@ -139,6 +139,122 @@
         }
       },
       "required": ["uid", "createdAt"]
+    },
+    "PublicHouse": {
+      "title": "PublicHouse",
+      "description": "Public non-PII representation of a player's claimed first house for world map display, claim protection, and future market status.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the house owner."
+        },
+        "ownerUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[A-Za-z0-9_]{3,20}$",
+          "description": "Public display username of the owner."
+        },
+        "ownerCitizenshipCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{2,3}$",
+          "description": "ISO country code of the owner's citizenship."
+        },
+        "ownerCitizenshipName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the owner's citizenship country."
+        },
+        "countryCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{2,3}$",
+          "description": "ISO country code where the house stands."
+        },
+        "countryName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the country where the house stands."
+        },
+        "cityName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "City name where the house stands."
+        },
+        "streetAddress": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional street address name of the house location."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude of the house centroid."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude of the house centroid."
+        },
+        "footprintRingPoints": {
+          "type": "array",
+          "description": "Land footprint outer ring points [{lng, lat}] (3..500)."
+        },
+        "baseAreaM2": {
+          "type": "number",
+          "description": "Actual land footprint area in square meters (> 0)."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Current house level (1..10)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["tidak_dijual", "dijual", "disewakan"],
+          "description": "Market status prepared for future buy/rent features."
+        },
+        "price": {
+          "type": "number",
+          "description": "Optional asking price in Gold (null when tidak_dijual)."
+        },
+        "claimedAtIso": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "ISO timestamp string when the house was claimed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest sync."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "ownerUsername",
+        "ownerCitizenshipCode",
+        "ownerCitizenshipName",
+        "countryCode",
+        "countryName",
+        "cityName",
+        "lng",
+        "lat",
+        "footprintRingPoints",
+        "baseAreaM2",
+        "level",
+        "status",
+        "price",
+        "claimedAtIso",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -149,6 +265,10 @@
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
       "description": "Global username reservation table keyed by lowercase username."
+    },
+    "/publicHouses/{ownerUid}": {
+      "schema": { "$ref": "#/entities/PublicHouse" },
+      "description": "Public non-PII registry of claimed player houses keyed by owner UID."
     }
   }
 }

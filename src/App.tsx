@@ -14,6 +14,7 @@ import { HouseMarkerPopup } from './components/HouseMapLinks';
 import { HouseSheet } from './components/HouseSheet';
 import { HouseSuggestionPanel } from './components/HouseSuggestionPanel';
 import { KtpOnboardingModal } from './components/KtpOnboardingModal';
+import { OtherHousePanel } from './components/OtherHousePanel';
 import { ProfileSheet } from './components/ProfileSheet';
 import { TopBar } from './components/TopBar';
 import {
@@ -34,9 +35,11 @@ import {
 import { auth } from './firebase';
 import {
   createCloudProfileWithUsername,
+  findMatchingPublicHouse,
   isLegacyDataMigrated,
   isUsernameAvailable,
   loadCloudProfile,
+  loadPublicHouses,
   logAllLocalStorageKeys,
   markLegacyDataMigrated,
   mergeCloudAndLocalState,
@@ -44,7 +47,9 @@ import {
   readMigrationFlag,
   safeMergeUserToCloud,
   syncHouseToCloud,
+  syncPublicHouseToCloud,
   syncStampToCloud,
+  type PublicHouse,
 } from './utils/cloudPlayerService';
 import {
   scanCapitalHouseSuggestions,
@@ -105,6 +110,8 @@ export default function App() {
   } | null>(null);
 
   const [house, setHouse] = useState<PlayerHouse | null>(null);
+  const [otherHouses, setOtherHouses] = useState<PublicHouse[]>([]);
+  const [selectedOtherHouse, setSelectedOtherHouse] = useState<PublicHouse | null>(null);
   const [progress, setProgress] = useState<PassportProgress>(EMPTY_PROGRESS);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
@@ -145,6 +152,8 @@ export default function App() {
         setProfileLoading(false);
         setKtp(null);
         setHouse(null);
+        setOtherHouses([]);
+        setSelectedOtherHouse(null);
         setProgress(EMPTY_PROGRESS);
         setIsOnboardingOpen(false);
         setOnboardingDefaults({});
@@ -218,6 +227,13 @@ export default function App() {
           if (finalState.house && finalState.houseTimerCompleted) {
             void syncHouseToCloud(user.uid, finalState.house).catch(() => {});
           }
+          // Ensure existing own house is published to publicHouses for other players
+          if (finalState.house) {
+            void syncPublicHouseToCloud(user.uid, finalState.ktp, finalState.house).catch(() => {});
+          }
+          void loadPublicHouses(user.uid).then((list) => {
+            if (active) setOtherHouses(list);
+          });
           return;
         }
 
@@ -244,6 +260,16 @@ export default function App() {
               setProgress(migrated.state.progress);
               setHouse(migrated.state.house);
               setIsOnboardingOpen(false);
+              if (migrated.state.house) {
+                void syncPublicHouseToCloud(
+                  user.uid,
+                  migrated.state.ktp,
+                  migrated.state.house,
+                ).catch(() => {});
+              }
+              void loadPublicHouses(user.uid).then((list) => {
+                if (active) setOtherHouses(list);
+              });
               setNotice('Data lamamu berhasil dipindahkan ke cloud.');
               return;
             }
@@ -321,11 +347,14 @@ export default function App() {
           void syncHouseToCloud(uid, reconciled).catch(() => {
             setNotice('Gagal menyinkronkan level rumah ke cloud.');
           });
+          if (ktp) {
+            void syncPublicHouseToCloud(uid, ktp, reconciled).catch(() => {});
+          }
         }
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [house?.pendingLevel, house?.buildEndsAt, authUser?.uid]);
+  }, [house?.pendingLevel, house?.buildEndsAt, authUser?.uid, ktp]);
 
   const citizenshipCountry = useMemo(() => {
     if (!ktp) return null;
@@ -340,6 +369,7 @@ export default function App() {
     setTappedBuilding(null);
     setWrongCountryName(null);
     setIsHousePopupOpen(false);
+    setSelectedOtherHouse(null);
   }, []);
 
   const handleMapReady = useCallback((map: maplibregl.Map | null) => {
@@ -400,7 +430,13 @@ export default function App() {
 
         saveKtp(result.state.ktp);
         savePassportProgress(result.state.progress);
-        if (result.state.house) saveHouse(result.state.house);
+        if (result.state.house) {
+          saveHouse(result.state.house);
+          void syncPublicHouseToCloud(authUser.uid, result.state.ktp, result.state.house).catch(
+            () => {},
+          );
+        }
+        void loadPublicHouses(authUser.uid).then(setOtherHouses);
         setKtp(result.state.ktp);
         setProgress(result.state.progress);
         setHouse(result.state.house);
@@ -518,12 +554,13 @@ export default function App() {
         citizenshipCountry,
         freshQuota.excludedKeys,
         freshQuota.rerollsUsed,
+        otherHouses,
       );
       setSuggestions(result);
     } finally {
       setIsScanningSuggestions(false);
     }
-  }, [citizenshipCountry, house, isScanningSuggestions, clearBuildingPopup]);
+  }, [citizenshipCountry, house, isScanningSuggestions, clearBuildingPopup, otherHouses]);
 
   const handleRerollSuggestions = useCallback(async () => {
     if (!citizenshipCountry || house || isScanningSuggestions) return;
@@ -555,12 +592,13 @@ export default function App() {
         citizenshipCountry,
         nextExcluded,
         nextQuota.rerollsUsed,
+        otherHouses,
       );
       setSuggestions(result);
     } finally {
       setIsScanningSuggestions(false);
     }
-  }, [citizenshipCountry, house, isScanningSuggestions, suggestions, clearBuildingPopup]);
+  }, [citizenshipCountry, house, isScanningSuggestions, suggestions, clearBuildingPopup, otherHouses]);
 
   const handleViewSuggestion = useCallback(
     (sug: HouseSuggestion) => {
@@ -584,6 +622,12 @@ export default function App() {
   const handleClaimSuggestedHouse = useCallback(
     (sug: HouseSuggestion) => {
       if (!ktp || house) return;
+      const owned = findMatchingPublicHouse(otherHouses, sug.lng, sug.lat, [sug.lng, sug.lat]);
+      if (owned) {
+        setActiveSuggestion(null);
+        setSelectedOtherHouse(owned);
+        return;
+      }
       const homeCountry = citizenshipCountry ?? selectedCountry;
       const newHouse: PlayerHouse = {
         countryCode: ktp.countryCode,
@@ -608,6 +652,8 @@ export default function App() {
         buildStartedAt: null,
         buildEndsAt: null,
         claimedAtIso: new Date().toISOString(),
+        status: 'tidak_dijual',
+        price: null,
       };
       saveHouse(newHouse);
       setHouse(newHouse);
@@ -619,20 +665,49 @@ export default function App() {
         void syncHouseToCloud(authUser.uid, newHouse).catch(() => {
           setNotice('Gagal menyimpan rumah ke cloud.');
         });
+        void syncPublicHouseToCloud(authUser.uid, ktp, newHouse).catch(() => {});
       }
     },
-    [ktp, house, citizenshipCountry, selectedCountry, clearBuildingPopup, authUser],
+    [ktp, house, otherHouses, citizenshipCountry, selectedCountry, clearBuildingPopup, authUser],
+  );
+
+  const handleOtherHouseTap = useCallback(
+    (other: PublicHouse) => {
+      if (isWorldSheetOpen || isProfileOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+        return;
+      }
+      setIsCountryPanelOpen(false);
+      setActiveSuggestion(null);
+      setTappedBuilding(null);
+      setWrongCountryName(null);
+      setIsHousePopupOpen(false);
+      setSelectedOtherHouse(other);
+    },
+    [isWorldSheetOpen, isProfileOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
   );
 
   const handleBuildingTap = useCallback(
     (info: TappedBuildingInfo) => {
-      if (!ktp || house) return;
       if (isWorldSheetOpen || isProfileOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
 
+      const owned = findMatchingPublicHouse(
+        otherHouses,
+        info.centroid[0],
+        info.centroid[1],
+        info.centroid,
+      );
+      if (owned) {
+        handleOtherHouseTap(owned);
+        return;
+      }
+
+      if (!ktp || house) return;
+
       setIsCountryPanelOpen(false);
       setActiveSuggestion(null);
+      setSelectedOtherHouse(null);
 
       if (selectedCountry && selectedCountry.code !== ktp.countryCode) {
         setTappedBuilding(null);
@@ -646,6 +721,8 @@ export default function App() {
     [
       ktp,
       house,
+      otherHouses,
+      handleOtherHouseTap,
       selectedCountry,
       citizenshipCountry,
       isWorldSheetOpen,
@@ -659,6 +736,16 @@ export default function App() {
   const handleClaimHouse = useCallback(
     (info: TappedBuildingInfo) => {
       if (!ktp || house) return;
+      const owned = findMatchingPublicHouse(
+        otherHouses,
+        info.centroid[0],
+        info.centroid[1],
+        info.centroid,
+      );
+      if (owned) {
+        handleOtherHouseTap(owned);
+        return;
+      }
       const evaluation = evaluateBuildingClaim(info.areaM2);
       if (!evaluation.claimable || !evaluation.tier) return;
       const homeCountry = citizenshipCountry ?? selectedCountry;
@@ -666,6 +753,7 @@ export default function App() {
         countryCode: ktp.countryCode,
         countryName: homeCountry?.name ?? ktp.countryCode,
         cityName: info.cityName || homeCountry?.capital || '-',
+        streetAddress: info.streetAddress,
         lng: info.centroid[0],
         lat: info.centroid[1],
         footprintRing: info.footprintRing,
@@ -679,6 +767,8 @@ export default function App() {
         buildStartedAt: null,
         buildEndsAt: null,
         claimedAtIso: new Date().toISOString(),
+        status: 'tidak_dijual',
+        price: null,
       };
       saveHouse(newHouse);
       setHouse(newHouse);
@@ -690,9 +780,19 @@ export default function App() {
         void syncHouseToCloud(authUser.uid, newHouse).catch(() => {
           setNotice('Gagal menyimpan rumah ke cloud.');
         });
+        void syncPublicHouseToCloud(authUser.uid, ktp, newHouse).catch(() => {});
       }
     },
-    [ktp, house, citizenshipCountry, selectedCountry, clearBuildingPopup, authUser],
+    [
+      ktp,
+      house,
+      otherHouses,
+      handleOtherHouseTap,
+      citizenshipCountry,
+      selectedCountry,
+      clearBuildingPopup,
+      authUser,
+    ],
   );
 
   const handleStartUpgrade = useCallback(() => {
@@ -748,6 +848,7 @@ export default function App() {
       }).catch(() => {
         setNotice('Gagal menyinkronkan rumah ke cloud.');
       });
+      void syncPublicHouseToCloud(authUser.uid, ktp, finishedHouse).catch(() => {});
     }
   }, [house, progress, authUser, ktp]);
 
@@ -845,24 +946,28 @@ export default function App() {
         selectedCountry={selectedCountry}
         resetTrigger={resetTrigger}
         house={house}
+        otherHouses={otherHouses}
         ktpUsername={ktp?.username ?? null}
         tappedBuildingRings={tappedBuilding?.highlightRings ?? null}
         highlightedSuggestion={highlightedSuggestionMap}
         flyToHouseTrigger={flyToHouseTrigger}
         onFlyEnd={handleFlyEnd}
         onBuildingTap={handleBuildingTap}
+        onOtherHouseTap={handleOtherHouseTap}
         onHouseLabelTap={() => {
           if (!house) return;
           setIsCountryPanelOpen(false);
           setTappedBuilding(null);
           setWrongCountryName(null);
           setActiveSuggestion(null);
+          setSelectedOtherHouse(null);
           setIsHousePopupOpen(true);
         }}
         onMapReady={handleMapReady}
         onMapInteract={() => {
           if (notice) setNotice(null);
           if (isHousePopupOpen) setIsHousePopupOpen(false);
+          if (selectedOtherHouse) setSelectedOtherHouse(null);
         }}
       />
 
@@ -930,6 +1035,20 @@ export default function App() {
         onClose={() => setIsHousePopupOpen(false)}
       />
 
+      {/* Other player's house owner panel (bright daylight theme, no buy/rent buttons yet) */}
+      <OtherHousePanel
+        house={
+          !isWorldSheetOpen &&
+          !isProfileOpen &&
+          !isHouseOpen &&
+          !isChatOpen &&
+          !isOnboardingOpen
+            ? selectedOtherHouse
+            : null
+        }
+        onClose={() => setSelectedOtherHouse(null)}
+      />
+
       {/* Country Info & Passport Stamp Panel (appears after flyTo lands at capital) */}
       <CountryInfoPanel
         country={selectedCountry}
@@ -938,6 +1057,7 @@ export default function App() {
           !activeSuggestion &&
           !hasBuildingPopup &&
           !isHousePopupOpen &&
+          !selectedOtherHouse &&
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isHouseOpen &&

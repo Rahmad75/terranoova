@@ -1,9 +1,14 @@
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -22,10 +27,13 @@ import {
   KTP_STORAGE_KEY,
   loadHouse,
   loadKtp,
+  normalizeHouseStatus,
   reconcileHouseTimer,
+  type HouseMarketStatus,
   type PlayerHouse,
   type PlayerKtp,
 } from './playerStorage';
+import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
 export const MIGRATION_FLAG_KEY = 'terranoova_cloud_migrated_v1';
@@ -39,6 +47,7 @@ export interface CloudFirstHouse {
   countryCode: string;
   countryName: string;
   cityName: string;
+  streetAddress?: string;
   lng: number;
   lat: number;
   footprintRingPoints: CloudHousePoint[];
@@ -60,6 +69,46 @@ export interface CloudFirstHouse {
   pendingLevel: number | null;
   buildStartedAt: number | null;
   buildEndsAt: number | null;
+  claimedAtIso: string;
+  status?: HouseMarketStatus;
+  price?: number | null;
+}
+
+export interface PublicHouse {
+  ownerUid: string;
+  ownerUsername: string;
+  ownerCitizenshipCode: string;
+  ownerCitizenshipName: string;
+  countryCode: string;
+  countryName: string;
+  cityName: string;
+  streetAddress?: string;
+  lng: number;
+  lat: number;
+  footprintRing: [number, number][];
+  baseAreaM2: number;
+  level: number;
+  status: HouseMarketStatus;
+  price: number | null;
+  claimedAtIso: string;
+}
+
+interface CloudPublicHouseDoc {
+  ownerUid: string;
+  ownerUsername: string;
+  ownerCitizenshipCode: string;
+  ownerCitizenshipName: string;
+  countryCode: string;
+  countryName: string;
+  cityName: string;
+  streetAddress?: string;
+  lng: number;
+  lat: number;
+  footprintRingPoints: CloudHousePoint[];
+  baseAreaM2: number;
+  level: number;
+  status?: string;
+  price?: number | null;
   claimedAtIso: string;
 }
 
@@ -138,10 +187,26 @@ function serializeRing(ring: [number, number][]): CloudHousePoint[] {
   return sampled;
 }
 
+export function getSafeHouseAreaM2(
+  rawAreaM2: number | undefined | null,
+  footprintRing: [number, number][],
+): number {
+  if (typeof rawAreaM2 === 'number' && Number.isFinite(rawAreaM2) && rawAreaM2 > 0) {
+    return rawAreaM2;
+  }
+  const computed = computeRingAreaM2(footprintRing);
+  if (Number.isFinite(computed) && computed > 0) {
+    return Math.max(1, Math.round(computed));
+  }
+  return 1;
+}
+
 export function serializeHouseForCloud(house: PlayerHouse | null): CloudFirstHouse | null {
   if (!house) return null;
   const points = serializeRing(house.footprintRing);
   if (points.length < 3) return null;
+  const safeRing: [number, number][] = points.map((pt) => [pt.lng, pt.lat]);
+  const safeArea = getSafeHouseAreaM2(house.baseAreaM2, safeRing);
 
   const base: CloudFirstHouse = {
     countryCode: sanitizeCountryCode(house.countryCode),
@@ -150,7 +215,7 @@ export function serializeHouseForCloud(house: PlayerHouse | null): CloudFirstHou
     lng: clamp(Number.isFinite(house.lng) ? house.lng : points[0].lng, -180, 180),
     lat: clamp(Number.isFinite(house.lat) ? house.lat : points[0].lat, -90, 90),
     footprintRingPoints: points,
-    baseAreaM2: clamp(Number.isFinite(house.baseAreaM2) && house.baseAreaM2 > 0 ? house.baseAreaM2 : 1, 0.01, 1000000),
+    baseAreaM2: clamp(safeArea, 0.01, 1000000),
     isRare: Boolean(house.isRare),
     level: clamp(Math.floor(Number.isFinite(house.level) ? house.level : 1), 1, 10),
     pendingLevel:
@@ -166,9 +231,17 @@ export function serializeHouseForCloud(house: PlayerHouse | null): CloudFirstHou
         ? Math.floor(house.buildEndsAt)
         : null,
     claimedAtIso: truncate(house.claimedAtIso || new Date().toISOString(), 40, new Date().toISOString()),
+    status: normalizeHouseStatus(house.status),
+    price:
+      typeof house.price === 'number' && Number.isFinite(house.price) && house.price >= 0
+        ? clamp(house.price, 0, 1000000000)
+        : null,
   };
 
   // Optional fields: include only when defined (Firestore rejects undefined values)
+  if (typeof house.streetAddress === 'string' && house.streetAddress.trim().length > 0) {
+    base.streetAddress = truncate(house.streetAddress, 160);
+  }
   if (typeof house.tier === 'string') base.tier = truncate(house.tier, 32);
   if (typeof house.tierLabel === 'string') base.tierLabel = truncate(house.tierLabel, 40);
   if (typeof house.incomeBonusPct === 'number' && Number.isFinite(house.incomeBonusPct)) {
@@ -205,15 +278,21 @@ export function deserializeHouseFromCloud(h: CloudFirstHouse | null | undefined)
   if (!h || !Array.isArray(h.footprintRingPoints) || h.footprintRingPoints.length < 3) {
     return null;
   }
-  const derivedTier = getHouseTier(h.baseAreaM2);
+  const footprintRing: [number, number][] = h.footprintRingPoints.map((pt) => [pt.lng, pt.lat]);
+  const safeArea = getSafeHouseAreaM2(h.baseAreaM2, footprintRing);
+  const derivedTier = getHouseTier(safeArea);
   const parsed: PlayerHouse = {
     countryCode: h.countryCode.toUpperCase(),
     countryName: h.countryName,
     cityName: h.cityName,
+    streetAddress:
+      typeof h.streetAddress === 'string' && h.streetAddress.trim().length > 0
+        ? h.streetAddress.trim()
+        : undefined,
     lng: h.lng,
     lat: h.lat,
-    footprintRing: h.footprintRingPoints.map((pt) => [pt.lng, pt.lat]),
-    baseAreaM2: h.baseAreaM2,
+    footprintRing,
+    baseAreaM2: safeArea,
     isRare: Boolean(h.isRare),
     tier: (h.tier as PlayerHouse['tier']) ?? derivedTier.id,
     tierLabel: h.tierLabel ?? derivedTier.label,
@@ -232,6 +311,9 @@ export function deserializeHouseFromCloud(h: CloudFirstHouse | null | undefined)
     buildStartedAt: typeof h.buildStartedAt === 'number' ? h.buildStartedAt : null,
     buildEndsAt: typeof h.buildEndsAt === 'number' ? h.buildEndsAt : null,
     claimedAtIso: h.claimedAtIso,
+    status: normalizeHouseStatus(h.status),
+    price:
+      typeof h.price === 'number' && Number.isFinite(h.price) && h.price >= 0 ? h.price : null,
   };
   return reconcileHouseTimer(parsed, Date.now());
 }
@@ -918,4 +1000,214 @@ export async function syncHouseToCloud(
     payload.diamond = clamp(Math.floor(resources.diamond), 0, 1000000000);
   }
   await safeMergeUserToCloud(uid, payload);
+}
+
+export function publicHouseToPlayerHouse(other: PublicHouse): PlayerHouse {
+  const safeArea = getSafeHouseAreaM2(other.baseAreaM2, other.footprintRing);
+  const derivedTier = getHouseTier(safeArea);
+  return {
+    countryCode: other.countryCode,
+    countryName: other.countryName,
+    cityName: other.cityName,
+    streetAddress: other.streetAddress,
+    lng: other.lng,
+    lat: other.lat,
+    footprintRing: other.footprintRing,
+    baseAreaM2: safeArea,
+    isRare: safeArea < 100,
+    tier: derivedTier.id,
+    tierLabel: derivedTier.label,
+    incomeBonusPct: derivedTier.incomeBonusPct,
+    level: clamp(Math.floor(other.level), 1, 10),
+    pendingLevel: null,
+    buildStartedAt: null,
+    buildEndsAt: null,
+    claimedAtIso: other.claimedAtIso,
+    status: other.status,
+    price: other.price,
+  };
+}
+
+export async function syncPublicHouseToCloud(
+  uid: string,
+  ktp: PlayerKtp,
+  house: PlayerHouse,
+): Promise<void> {
+  const points = serializeRing(house.footprintRing);
+  if (points.length < 3) return;
+  if (!isValidUsername(ktp.username)) return;
+
+  const safeRing: [number, number][] = points.map((pt) => [pt.lng, pt.lat]);
+  const safeArea = getSafeHouseAreaM2(house.baseAreaM2, safeRing);
+  const centroid = computeRingCentroid(safeRing);
+  const ownerCitizenshipCode = sanitizeCountryCode(ktp.countryCode);
+  const ownerCountry = ALL_COUNTRIES.find((c) => c.code === ownerCitizenshipCode);
+  const ownerCitizenshipName = truncate(
+    ownerCountry?.name ?? ownerCitizenshipCode,
+    100,
+    ownerCitizenshipCode,
+  );
+  const countryCode = sanitizeCountryCode(house.countryCode);
+  const houseCountry = ALL_COUNTRIES.find((c) => c.code === countryCode);
+  const countryName = truncate(
+    house.countryName || houseCountry?.name || countryCode,
+    100,
+    countryCode,
+  );
+  const cityName = truncate(house.cityName || houseCountry?.capital || '-', 100, '-');
+
+  const payload: Record<string, unknown> = {
+    ownerUid: uid,
+    ownerUsername: ktp.username.trim(),
+    ownerCitizenshipCode,
+    ownerCitizenshipName,
+    countryCode,
+    countryName,
+    cityName,
+    lng: clamp(Number.isFinite(house.lng) ? house.lng : centroid[0], -180, 180),
+    lat: clamp(Number.isFinite(house.lat) ? house.lat : centroid[1], -90, 90),
+    footprintRingPoints: points,
+    baseAreaM2: clamp(safeArea, 0.01, 1000000),
+    level: clamp(Math.floor(Number.isFinite(house.level) ? house.level : 1), 1, 10),
+    status: normalizeHouseStatus(house.status),
+    price:
+      typeof house.price === 'number' && Number.isFinite(house.price) && house.price >= 0
+        ? clamp(house.price, 0, 1000000000)
+        : null,
+    claimedAtIso: truncate(house.claimedAtIso || new Date().toISOString(), 40, new Date().toISOString()),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (typeof house.streetAddress === 'string' && house.streetAddress.trim().length > 0) {
+    payload.streetAddress = truncate(house.streetAddress, 160);
+  }
+
+  // Strictly NO email or ktpNumber in publicHouses!
+  const path = `publicHouses/${uid}`;
+  try {
+    await setDoc(doc(db, 'publicHouses', uid), payload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadPublicHouses(excludeUid?: string): Promise<PublicHouse[]> {
+  const path = 'publicHouses';
+  try {
+    const q = query(
+      collection(db, 'publicHouses'),
+      where('baseAreaM2', '>', 0),
+      limit(200),
+    );
+    const snap = await getDocs(q);
+    const houses: PublicHouse[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Partial<CloudPublicHouseDoc>;
+      const ownerUid = typeof data.ownerUid === 'string' ? data.ownerUid : docSnap.id;
+      if (excludeUid && ownerUid === excludeUid) return;
+      if (
+        !Array.isArray(data.footprintRingPoints) ||
+        data.footprintRingPoints.length < 3 ||
+        typeof data.ownerUsername !== 'string' ||
+        typeof data.countryCode !== 'string'
+      ) {
+        return;
+      }
+      const ring: [number, number][] = data.footprintRingPoints
+        .filter(
+          (pt): pt is CloudHousePoint =>
+            Boolean(pt) && typeof pt.lng === 'number' && typeof pt.lat === 'number',
+        )
+        .map((pt) => [pt.lng, pt.lat]);
+      if (ring.length < 3) return;
+      const centroid = computeRingCentroid(ring);
+      const safeArea = getSafeHouseAreaM2(data.baseAreaM2, ring);
+      const lng = typeof data.lng === 'number' && Number.isFinite(data.lng) ? data.lng : centroid[0];
+      const lat = typeof data.lat === 'number' && Number.isFinite(data.lat) ? data.lat : centroid[1];
+
+      houses.push({
+        ownerUid,
+        ownerUsername: data.ownerUsername,
+        ownerCitizenshipCode: (data.ownerCitizenshipCode || data.countryCode).toUpperCase(),
+        ownerCitizenshipName: data.ownerCitizenshipName || data.countryName || data.countryCode,
+        countryCode: data.countryCode.toUpperCase(),
+        countryName: data.countryName || data.countryCode,
+        cityName: data.cityName || '-',
+        streetAddress:
+          typeof data.streetAddress === 'string' && data.streetAddress.trim().length > 0
+            ? data.streetAddress.trim()
+            : undefined,
+        lng,
+        lat,
+        footprintRing: ring,
+        baseAreaM2: safeArea,
+        level:
+          typeof data.level === 'number' && Number.isFinite(data.level)
+            ? clamp(Math.floor(data.level), 1, 10)
+            : 1,
+        status: normalizeHouseStatus(data.status),
+        price:
+          typeof data.price === 'number' && Number.isFinite(data.price) && data.price >= 0
+            ? data.price
+            : null,
+        claimedAtIso:
+          typeof data.claimedAtIso === 'string' && data.claimedAtIso.length > 0
+            ? data.claimedAtIso
+            : new Date().toISOString(),
+      });
+    });
+    return houses;
+  } catch (error) {
+    console.warn('[Terranoova] Gagal memuat daftar rumah publik:', error);
+    return [];
+  }
+}
+
+function pointInRingSimple(lng: number, lat: number, ring: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function approxMetersBetween(lng1: number, lat1: number, lng2: number, lat2: number): number {
+  const meanLat = ((lat1 + lat2) * Math.PI) / 360;
+  const dx = (lng2 - lng1) * 111320 * Math.max(0.2, Math.cos(meanLat));
+  const dy = (lat2 - lat1) * 110540;
+  return Math.hypot(dx, dy);
+}
+
+export function findMatchingPublicHouse(
+  otherHouses: PublicHouse[],
+  lng: number,
+  lat: number,
+  candidateCentroid?: [number, number],
+): PublicHouse | null {
+  for (let i = 0; i < otherHouses.length; i++) {
+    const h = otherHouses[i];
+    if (pointInRingSimple(lng, lat, h.footprintRing)) {
+      return h;
+    }
+    if (candidateCentroid && pointInRingSimple(candidateCentroid[0], candidateCentroid[1], h.footprintRing)) {
+      return h;
+    }
+    const houseCenter = computeRingCentroid(h.footprintRing);
+    if (approxMetersBetween(lng, lat, houseCenter[0], houseCenter[1]) < 4.5) {
+      return h;
+    }
+    if (
+      candidateCentroid &&
+      approxMetersBetween(candidateCentroid[0], candidateCentroid[1], houseCenter[0], houseCenter[1]) < 6
+    ) {
+      return h;
+    }
+  }
+  return null;
 }

@@ -61,6 +61,7 @@ service cloud.firestore {
           'countryCode',
           'countryName',
           'cityName',
+          'streetAddress',
           'lng',
           'lat',
           'footprintRingPoints',
@@ -82,11 +83,14 @@ service cloud.firestore {
           'pendingLevel',
           'buildStartedAt',
           'buildEndsAt',
-          'claimedAtIso'
+          'claimedAtIso',
+          'status',
+          'price'
         ])
         && h.countryCode is string && h.countryCode.size() >= 2 && h.countryCode.size() <= 3 && h.countryCode.matches('^[A-Z]{2,3}$')
         && h.countryName is string && h.countryName.size() >= 1 && h.countryName.size() <= 100
         && h.cityName is string && h.cityName.size() >= 1 && h.cityName.size() <= 100
+        && (!('streetAddress' in h) || (h.streetAddress is string && h.streetAddress.size() <= 160))
         && h.lng is number && h.lng >= -180 && h.lng <= 180
         && h.lat is number && h.lat >= -90 && h.lat <= 90
         && h.footprintRingPoints is list && h.footprintRingPoints.size() >= 3 && h.footprintRingPoints.size() <= 500
@@ -110,6 +114,8 @@ service cloud.firestore {
         && (h.buildStartedAt == null || (h.buildStartedAt is number && h.buildStartedAt >= 0))
         && (h.buildEndsAt == null || (h.buildEndsAt is number && h.buildEndsAt >= 0))
         && h.claimedAtIso is string && h.claimedAtIso.size() >= 1 && h.claimedAtIso.size() <= 40
+        && (!('status' in h) || (h.status is string && h.status in ['tidak_dijual', 'dijual', 'disewakan']))
+        && (!('price' in h) || (h.price == null || (h.price is number && h.price >= 0 && h.price <= 1000000000)))
       );
     }
 
@@ -181,6 +187,66 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPublicHouse(h) {
+      return h is map
+        && h.keys().hasAll([
+          'ownerUid',
+          'ownerUsername',
+          'ownerCitizenshipCode',
+          'ownerCitizenshipName',
+          'countryCode',
+          'countryName',
+          'cityName',
+          'lng',
+          'lat',
+          'footprintRingPoints',
+          'baseAreaM2',
+          'level',
+          'status',
+          'price',
+          'claimedAtIso',
+          'updatedAt'
+        ])
+        && h.keys().hasOnly([
+          'ownerUid',
+          'ownerUsername',
+          'ownerCitizenshipCode',
+          'ownerCitizenshipName',
+          'countryCode',
+          'countryName',
+          'cityName',
+          'streetAddress',
+          'lng',
+          'lat',
+          'footprintRingPoints',
+          'baseAreaM2',
+          'level',
+          'status',
+          'price',
+          'claimedAtIso',
+          'updatedAt'
+        ])
+        && isValidId(h.ownerUid)
+        && h.ownerUid == request.auth.uid
+        && isValidUsername(h.ownerUsername)
+        && h.ownerCitizenshipCode is string && h.ownerCitizenshipCode.size() >= 2 && h.ownerCitizenshipCode.size() <= 3 && h.ownerCitizenshipCode.matches('^[A-Z]{2,3}$')
+        && h.ownerCitizenshipName is string && h.ownerCitizenshipName.size() >= 1 && h.ownerCitizenshipName.size() <= 100
+        && h.countryCode is string && h.countryCode.size() >= 2 && h.countryCode.size() <= 3 && h.countryCode.matches('^[A-Z]{2,3}$')
+        && h.countryName is string && h.countryName.size() >= 1 && h.countryName.size() <= 100
+        && h.cityName is string && h.cityName.size() >= 1 && h.cityName.size() <= 100
+        && (!('streetAddress' in h) || (h.streetAddress is string && h.streetAddress.size() <= 160))
+        && h.lng is number && h.lng >= -180 && h.lng <= 180
+        && h.lat is number && h.lat >= -90 && h.lat <= 90
+        && h.footprintRingPoints is list && h.footprintRingPoints.size() >= 3 && h.footprintRingPoints.size() <= 500
+        && isValidHousePoint(h.footprintRingPoints[0])
+        && h.baseAreaM2 is number && h.baseAreaM2 > 0 && h.baseAreaM2 <= 1000000
+        && h.level is int && h.level >= 1 && h.level <= 10
+        && h.status is string && h.status in ['tidak_dijual', 'dijual', 'disewakan']
+        && (h.price == null || (h.price is number && h.price >= 0 && h.price <= 1000000000))
+        && h.claimedAtIso is string && h.claimedAtIso.size() >= 1 && h.claimedAtIso.size() <= 40
+        && h.updatedAt is timestamp;
+    }
+
     // ---- Users Collection (PII Owner-Only) ----
     match /users/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
@@ -242,6 +308,48 @@ service cloud.firestore {
 
       // Usernames are permanent and cannot be changed or deleted
       allow update, delete: if false;
+    }
+
+    // ---- Public Claimed Houses Registry (Zero PII — for map display & claim protection) ----
+    match /publicHouses/{ownerUid} {
+      allow get: if isSignedIn() && isValidId(ownerUid);
+      allow list: if isSignedIn()
+        && resource.data.baseAreaM2 > 0
+        && request.query.limit <= 200;
+
+      allow create: if isSignedIn()
+        && isValidId(ownerUid)
+        && request.auth.uid == ownerUid
+        && isValidPublicHouse(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(ownerUid)
+        && request.auth.uid == ownerUid
+        && isValidPublicHouse(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().claimedAtIso == existing().claimedAtIso
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerUsername',
+          'ownerCitizenshipCode',
+          'ownerCitizenshipName',
+          'countryCode',
+          'countryName',
+          'cityName',
+          'streetAddress',
+          'lng',
+          'lat',
+          'footprintRingPoints',
+          'baseAreaM2',
+          'level',
+          'status',
+          'price',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }

@@ -29,6 +29,7 @@ import {
 } from '../utils/houseSuggestions';
 import {
   getDiscountedUpgradeCost,
+  getHouseStatusLabel,
   getHouseTier,
   MAX_DAILY_SUGGESTION_REROLLS,
   type HouseCategoryId,
@@ -429,6 +430,14 @@ export function HouseSheet({
                         %
                       </p>
                     </div>
+                  </div>
+                  <div className="col-span-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-100">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      Status Rumah
+                    </span>
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700 text-[11.5px] font-extrabold">
+                      {getHouseStatusLabel(house.status)}
+                    </span>
                   </div>
                 </div>
 

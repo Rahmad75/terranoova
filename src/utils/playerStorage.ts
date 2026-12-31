@@ -99,10 +99,28 @@ export function getDiscountedUpgradeCost(baseCostGold: number, upgradeDiscountPc
   return Math.max(1, Math.round(baseCostGold * (1 - upgradeDiscountPct / 100)));
 }
 
+export type HouseMarketStatus = 'tidak_dijual' | 'dijual' | 'disewakan';
+
+export const HOUSE_STATUS_LABELS: Record<HouseMarketStatus, string> = {
+  tidak_dijual: 'Tidak dijual',
+  dijual: 'Dijual',
+  disewakan: 'Disewakan',
+};
+
+export function normalizeHouseStatus(val: unknown): HouseMarketStatus {
+  if (val === 'dijual' || val === 'disewakan' || val === 'tidak_dijual') return val;
+  return 'tidak_dijual';
+}
+
+export function getHouseStatusLabel(status?: HouseMarketStatus | string | null): string {
+  return HOUSE_STATUS_LABELS[normalizeHouseStatus(status)];
+}
+
 export interface PlayerHouse {
   countryCode: string;
   countryName: string;
   cityName: string;
+  streetAddress?: string;
   lng: number;
   lat: number;
   /** Outer ring of the claimed building footprint in [lng, lat] */
@@ -126,6 +144,8 @@ export interface PlayerHouse {
   buildStartedAt: number | null; // epoch ms
   buildEndsAt: number | null; // epoch ms
   claimedAtIso: string;
+  status?: HouseMarketStatus;
+  price?: number | null;
 }
 
 export interface SuggestionQuotaState {
@@ -308,6 +328,10 @@ export function loadHouse(): PlayerHouse | null {
       countryCode: parsed.countryCode.toUpperCase(),
       countryName: typeof parsed.countryName === 'string' ? parsed.countryName : parsed.countryCode,
       cityName: typeof parsed.cityName === 'string' ? parsed.cityName : '-',
+      streetAddress:
+        typeof parsed.streetAddress === 'string' && parsed.streetAddress.trim().length > 0
+          ? parsed.streetAddress.trim()
+          : undefined,
       lng: parsed.lng,
       lat: parsed.lat,
       footprintRing: parsed.footprintRing as [number, number][],
@@ -337,6 +361,11 @@ export function loadHouse(): PlayerHouse | null {
       buildEndsAt: typeof parsed.buildEndsAt === 'number' ? parsed.buildEndsAt : null,
       claimedAtIso:
         typeof parsed.claimedAtIso === 'string' ? parsed.claimedAtIso : new Date().toISOString(),
+      status: normalizeHouseStatus(parsed.status),
+      price:
+        typeof parsed.price === 'number' && Number.isFinite(parsed.price) && parsed.price >= 0
+          ? parsed.price
+          : null,
     };
     const reconciled = reconcileHouseTimer(loaded);
     if (reconciled !== loaded) {

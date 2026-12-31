@@ -8,6 +8,7 @@ export interface TappedBuildingInfo {
   highlightRings: [number, number][][];
   centroid: [number, number];
   cityName: string;
+  streetAddress?: string;
 }
 
 interface BuildingClaimPopupProps {

@@ -7,6 +7,7 @@ import {
   type HouseCategoryId,
   type HouseTierInfo,
 } from './playerStorage';
+import { findMatchingPublicHouse, type PublicHouse } from './cloudPlayerService';
 import { computeBuildingAreaM2 } from './polygonArea';
 
 export interface HouseSuggestion {
@@ -272,6 +273,7 @@ export async function scanCapitalHouseSuggestions(
   country: Country,
   excludedKeys: string[],
   saltOffset = 0,
+  claimedHouses: PublicHouse[] = [],
 ): Promise<HouseSuggestion[]> {
   const capitalLng = country.capitalInfo?.latlng
     ? country.capitalInfo.latlng[1]
@@ -357,6 +359,19 @@ export async function scanCapitalHouseSuggestions(
     );
     // Keep within reasonable capital metro radius (~4.5 km)
     if (distCenterM > 4500) continue;
+
+    // Never suggest a building already claimed by another player
+    if (
+      claimedHouses.length > 0 &&
+      findMatchingPublicHouse(
+        claimedHouses,
+        parsed.centroid[0],
+        parsed.centroid[1],
+        parsed.centroid,
+      )
+    ) {
+      continue;
+    }
 
     const key = `${parsed.centroid[0].toFixed(5)},${parsed.centroid[1].toFixed(5)},${Math.round(parsed.areaM2)}`;
     if (seen.has(key)) continue;
