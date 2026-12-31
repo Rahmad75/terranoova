@@ -41,6 +41,17 @@ import {
   type JobId,
   type JobSkillsMap,
 } from '../data/jobs';
+import {
+  computeStudyProgress,
+  DEFAULT_EDUCATION_STATE,
+  LESSON_COOLDOWN_MS,
+  normalizeEducationLevel,
+  normalizeStudyingLevel,
+  STUDY_LEVEL_CONFIG,
+  type EducationLevel,
+  type EducationState,
+  type StudyingLevel,
+} from '../data/education';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -140,6 +151,11 @@ export interface CloudUserDoc {
   walletAmount?: number;
   activeShift?: ActiveShift | null;
   jobSkills?: JobSkillsMap;
+  educationLevel?: EducationLevel;
+  studyingLevel?: StudyingLevel | null;
+  studyStartedAt?: number | null;
+  studyPointsFromLessons?: number;
+  lastLessonAt?: number | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -157,6 +173,7 @@ export interface HydratedPlayerState {
   progress: PassportProgress;
   house: PlayerHouse | null;
   work: WorkState;
+  education: EducationState;
   houseTimerCompleted?: boolean;
 }
 
@@ -248,6 +265,31 @@ function sanitizeJobSkills(raw: unknown): JobSkillsMap {
     count++;
   }
   return result;
+}
+
+function sanitizeEducationState(docData: Partial<CloudUserDoc>): EducationState {
+  const educationLevel = normalizeEducationLevel(docData.educationLevel);
+  const studyingLevel = normalizeStudyingLevel(docData.studyingLevel);
+  const studyStartedAt =
+    typeof docData.studyStartedAt === 'number' && Number.isFinite(docData.studyStartedAt) && docData.studyStartedAt >= 0
+      ? Math.floor(docData.studyStartedAt)
+      : null;
+  const studyPointsFromLessons =
+    typeof docData.studyPointsFromLessons === 'number' && Number.isFinite(docData.studyPointsFromLessons)
+      ? Math.max(0, Math.min(1000, Math.floor(docData.studyPointsFromLessons)))
+      : 0;
+  const lastLessonAt =
+    typeof docData.lastLessonAt === 'number' && Number.isFinite(docData.lastLessonAt) && docData.lastLessonAt >= 0
+      ? Math.floor(docData.lastLessonAt)
+      : null;
+
+  return {
+    educationLevel,
+    studyingLevel,
+    studyStartedAt,
+    studyPointsFromLessons,
+    lastLessonAt,
+  };
 }
 
 function serializeRing(ring: [number, number][]): CloudHousePoint[] {
@@ -459,6 +501,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       jobSkills,
       walletNeedsInit,
     },
+    education: sanitizeEducationState(docData),
     houseTimerCompleted,
   };
 }
@@ -755,6 +798,11 @@ export async function createCloudProfileWithUsername(params: {
           walletAmount: 0,
           activeShift: null,
           jobSkills: {},
+          educationLevel: 'SD',
+          studyingLevel: null,
+          studyStartedAt: null,
+          studyPointsFromLessons: 0,
+          lastLessonAt: null,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -793,6 +841,7 @@ export async function createCloudProfileWithUsername(params: {
           jobSkills: {},
           walletNeedsInit: false,
         },
+        education: { ...DEFAULT_EDUCATION_STATE },
       },
     };
   } catch (error) {
@@ -985,6 +1034,7 @@ export function mergeCloudAndLocalState(
       },
       house: mergedHouse,
       work: cloudState.work,
+      education: cloudState.education,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -1320,6 +1370,188 @@ export async function claimJobShiftInCloud(
         leveledUp: newLevel > currentLevel,
         careerLevel: newCareerLevel,
         careerLevelUp: newCareerLevel > prevEntry.level,
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type EnrollStudyResult =
+  | { ok: true; education: EducationState }
+  | { ok: false; reason: 'already_studying' | 'prerequisite_not_met' | 'already_completed' | 'no_profile' };
+
+export async function enrollStudyInCloud(
+  uid: string,
+  targetLevel: StudyingLevel,
+): Promise<EnrollStudyResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const config = STUDY_LEVEL_CONFIG[targetLevel];
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const current = sanitizeEducationState(snap.data() as CloudUserDoc);
+
+      if (current.educationLevel === targetLevel || (current.educationLevel === 'SMA' && targetLevel === 'SMP')) {
+        return { ok: false, reason: 'already_completed' } as const;
+      }
+      if (current.studyingLevel) {
+        return { ok: false, reason: 'already_studying' } as const;
+      }
+      if (current.educationLevel !== config.prerequisite) {
+        return { ok: false, reason: 'prerequisite_not_met' } as const;
+      }
+
+      const now = Date.now();
+      tx.set(
+        userRef,
+        {
+          studyingLevel: targetLevel,
+          studyStartedAt: now,
+          studyPointsFromLessons: 0,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        education: {
+          ...current,
+          studyingLevel: targetLevel,
+          studyStartedAt: now,
+          studyPointsFromLessons: 0,
+        },
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type SubmitLessonResult =
+  | { ok: true; education: EducationState; pointsAdded: number }
+  | { ok: false; reason: 'not_studying' | 'cooldown' | 'already_full' | 'no_profile'; education?: EducationState };
+
+export async function submitLessonPointsInCloud(
+  uid: string,
+  targetLevel: StudyingLevel,
+  rawPointsEarned: number,
+): Promise<SubmitLessonResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const config = STUDY_LEVEL_CONFIG[targetLevel];
+  const maxPerQuiz = 5 * config.lessonPointsPerCorrect;
+  const clampedEarned = clamp(Math.floor(rawPointsEarned || 0), 0, maxPerQuiz);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const current = sanitizeEducationState(snap.data() as CloudUserDoc);
+
+      if (current.studyingLevel !== targetLevel) {
+        return { ok: false, reason: 'not_studying', education: current } as const;
+      }
+
+      const now = Date.now();
+      if (current.lastLessonAt !== null && now < current.lastLessonAt + LESSON_COOLDOWN_MS) {
+        return { ok: false, reason: 'cooldown', education: current } as const;
+      }
+
+      const progress = computeStudyProgress(current, now);
+      if (!progress || progress.remainingPoints <= 0) {
+        return { ok: false, reason: 'already_full', education: current } as const;
+      }
+
+      const pointsAdded = Math.min(clampedEarned, progress.remainingPoints);
+      const nextLessonPoints = clamp(
+        current.studyPointsFromLessons + pointsAdded,
+        0,
+        config.targetPoints,
+      );
+
+      tx.set(
+        userRef,
+        {
+          studyPointsFromLessons: nextLessonPoints,
+          lastLessonAt: now,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        pointsAdded,
+        education: {
+          ...current,
+          studyPointsFromLessons: nextLessonPoints,
+          lastLessonAt: now,
+        },
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type ClaimDiplomaResult =
+  | { ok: true; education: EducationState; graduatedLevel: StudyingLevel }
+  | { ok: false; reason: 'already_claimed' | 'not_ready' | 'no_profile'; education?: EducationState };
+
+export async function claimDiplomaInCloud(
+  uid: string,
+  targetLevel: StudyingLevel,
+): Promise<ClaimDiplomaResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const config = STUDY_LEVEL_CONFIG[targetLevel];
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const current = sanitizeEducationState(snap.data() as CloudUserDoc);
+
+      // Strict anti double-claim guard
+      if (
+        current.studyingLevel !== targetLevel ||
+        current.educationLevel !== config.prerequisite
+      ) {
+        return { ok: false, reason: 'already_claimed', education: current } as const;
+      }
+
+      const progress = computeStudyProgress(current, Date.now());
+      if (!progress || !progress.canGraduate) {
+        return { ok: false, reason: 'not_ready', education: current } as const;
+      }
+
+      tx.set(
+        userRef,
+        {
+          educationLevel: targetLevel,
+          studyingLevel: null,
+          studyStartedAt: null,
+          studyPointsFromLessons: 0,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        graduatedLevel: targetLevel,
+        education: {
+          ...current,
+          educationLevel: targetLevel,
+          studyingLevel: null,
+          studyStartedAt: null,
+          studyPointsFromLessons: 0,
+        },
       } as const;
     });
   } catch (error) {

@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import type * as maplibregl from 'maplibre-gl';
 import { AuthScreen } from './components/AuthScreen';
+import { BelajarSheet } from './components/BelajarSheet';
 import { BottomNav, type NavTabId } from './components/BottomNav';
 import {
   BuildingClaimPopup,
@@ -31,6 +32,12 @@ import {
   type Country,
 } from './data/countries';
 import {
+  DEFAULT_EDUCATION_STATE,
+  getEducationBonusPct,
+  type EducationState,
+  type StudyingLevel,
+} from './data/education';
+import {
   getInstantFinishDiamondCost,
   HOUSE_LEVELS,
 } from './data/houseLevels';
@@ -43,8 +50,10 @@ import {
 } from './data/jobs';
 import { auth } from './firebase';
 import {
+  claimDiplomaInCloud,
   claimJobShiftInCloud,
   createCloudProfileWithUsername,
+  enrollStudyInCloud,
   findMatchingPublicHouse,
   getCountryCurrencyCode,
   initializeWalletIfMissing,
@@ -59,6 +68,7 @@ import {
   readMigrationFlag,
   safeMergeUserToCloud,
   startJobShiftInCloud,
+  submitLessonPointsInCloud,
   syncHouseToCloud,
   syncPublicHouseToCloud,
   syncStampToCloud,
@@ -130,6 +140,7 @@ export default function App() {
   const [walletAmount, setWalletAmount] = useState<number>(0);
   const [activeShift, setActiveShift] = useState<ActiveShift | null>(null);
   const [jobSkills, setJobSkills] = useState<JobSkillsMap>({});
+  const [education, setEducation] = useState<EducationState>(DEFAULT_EDUCATION_STATE);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -140,7 +151,10 @@ export default function App() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isJobsOpen, setIsJobsOpen] = useState(false);
   const [isGajikuOpen, setIsGajikuOpen] = useState(false);
-  const [lastProfileSubMenu, setLastProfileSubMenu] = useState<'kerja' | 'gajiku' | null>(null);
+  const [isBelajarOpen, setIsBelajarOpen] = useState(false);
+  const [lastProfileSubMenu, setLastProfileSubMenu] = useState<
+    'kerja' | 'gajiku' | 'belajar' | null
+  >(null);
   const [isHouseOpen, setIsHouseOpen] = useState(false);
   const [sheetContinent, setSheetContinent] = useState<ContinentId | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -179,6 +193,7 @@ export default function App() {
         setWalletAmount(0);
         setActiveShift(null);
         setJobSkills({});
+        setEducation(DEFAULT_EDUCATION_STATE);
         setIsOnboardingOpen(false);
         setOnboardingDefaults({});
         pendingLegacyRef.current = null;
@@ -188,6 +203,7 @@ export default function App() {
         setIsProfileOpen(false);
         setIsJobsOpen(false);
         setIsGajikuOpen(false);
+        setIsBelajarOpen(false);
         setLastProfileSubMenu(null);
         setIsHouseOpen(false);
         setIsChatOpen(false);
@@ -250,6 +266,7 @@ export default function App() {
           setWalletAmount(finalState.work.walletAmount);
           setActiveShift(finalState.work.activeShift);
           setJobSkills(finalState.work.jobSkills);
+          setEducation(finalState.education);
           setIsOnboardingOpen(false);
           if (!flag) {
             markLegacyDataMigrated(user.uid, 'cloud_loaded', finalState.ktp.username);
@@ -304,6 +321,7 @@ export default function App() {
               setWalletAmount(migrated.state.work.walletAmount);
               setActiveShift(migrated.state.work.activeShift);
               setJobSkills(migrated.state.work.jobSkills);
+              setEducation(migrated.state.education);
               setIsOnboardingOpen(false);
               if (migrated.state.house) {
                 void syncPublicHouseToCloud(
@@ -463,6 +481,7 @@ export default function App() {
             setWalletAmount(existing.work.walletAmount);
             setActiveShift(existing.work.activeShift);
             setJobSkills(existing.work.jobSkills);
+            setEducation(existing.education);
             markLegacyDataMigrated(authUser.uid);
             pendingLegacyRef.current = null;
             return { ok: true };
@@ -493,6 +512,7 @@ export default function App() {
         setWalletAmount(result.state.work.walletAmount);
         setActiveShift(result.state.work.activeShift);
         setJobSkills(result.state.work.jobSkills);
+        setEducation(result.state.education);
         return { ok: true };
       } catch (err) {
         console.error('[Terranoova Migration Debug] Gagal menyimpan KTP:', err);
@@ -516,6 +536,7 @@ export default function App() {
       setIsProfileOpen(false);
       setIsJobsOpen(false);
       setIsGajikuOpen(false);
+      setIsBelajarOpen(false);
       await signOut(auth);
     } catch {
       setNotice('Gagal keluar dari akun. Coba lagi.');
@@ -527,6 +548,7 @@ export default function App() {
     setIsProfileOpen(false);
     setIsJobsOpen(false);
     setIsGajikuOpen(false);
+    setIsBelajarOpen(false);
     setIsHouseOpen(false);
     clearBuildingPopup();
     setSheetContinent(null);
@@ -539,6 +561,7 @@ export default function App() {
       setIsProfileOpen(false);
       setIsJobsOpen(false);
       setIsGajikuOpen(false);
+      setIsBelajarOpen(false);
       setIsHouseOpen(false);
       clearBuildingPopup();
       setSheetContinent(continentId);
@@ -555,6 +578,7 @@ export default function App() {
       setIsProfileOpen(false);
       setIsJobsOpen(false);
       setIsGajikuOpen(false);
+      setIsBelajarOpen(false);
       setIsHouseOpen(false);
       setIsChatOpen(false);
       setActiveSuggestion(null);
@@ -734,7 +758,7 @@ export default function App() {
 
   const handleOtherHouseTap = useCallback(
     (other: PublicHouse) => {
-      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isGajikuOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isGajikuOpen || isBelajarOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
       setIsCountryPanelOpen(false);
@@ -744,12 +768,12 @@ export default function App() {
       setIsHousePopupOpen(false);
       setSelectedOtherHouse(other);
     },
-    [isWorldSheetOpen, isProfileOpen, isJobsOpen, isGajikuOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
+    [isWorldSheetOpen, isProfileOpen, isJobsOpen, isGajikuOpen, isBelajarOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
   );
 
   const handleBuildingTap = useCallback(
     (info: TappedBuildingInfo) => {
-      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isGajikuOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isGajikuOpen || isBelajarOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
 
@@ -790,6 +814,7 @@ export default function App() {
       isProfileOpen,
       isJobsOpen,
       isGajikuOpen,
+      isBelajarOpen,
       isHouseOpen,
       isChatOpen,
       isOnboardingOpen,
@@ -928,6 +953,7 @@ export default function App() {
     setIsProfileOpen(false);
     setIsJobsOpen(false);
     setIsGajikuOpen(false);
+    setIsBelajarOpen(false);
     setIsHouseOpen(false);
     clearBuildingPopup();
     setIsChatOpen(true);
@@ -938,6 +964,7 @@ export default function App() {
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
     setIsGajikuOpen(false);
+    setIsBelajarOpen(false);
     setIsHouseOpen(false);
     setIsCountryPanelOpen(false);
     clearBuildingPopup();
@@ -950,6 +977,7 @@ export default function App() {
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsBelajarOpen(false);
     setIsHouseOpen(false);
     setIsCountryPanelOpen(false);
     clearBuildingPopup();
@@ -957,11 +985,121 @@ export default function App() {
     setIsGajikuOpen(true);
   }, [clearBuildingPopup]);
 
+  const handleOpenBelajar = useCallback(() => {
+    setIsChatOpen(false);
+    setIsWorldSheetOpen(false);
+    setIsProfileOpen(false);
+    setIsJobsOpen(false);
+    setIsGajikuOpen(false);
+    setIsHouseOpen(false);
+    setIsCountryPanelOpen(false);
+    clearBuildingPopup();
+    setLastProfileSubMenu('belajar');
+    setIsBelajarOpen(true);
+  }, [clearBuildingPopup]);
+
+  const handleEnrollStudy = useCallback(
+    async (level: StudyingLevel) => {
+      if (!authUser || !ktp) {
+        setIsBelajarOpen(false);
+        setIsOnboardingOpen(true);
+        return;
+      }
+      try {
+        const res = await enrollStudyInCloud(authUser.uid, level);
+        if (!res.ok) {
+          if (res.reason === 'already_studying') {
+            setNotice('Kamu sedang menempuh pendidikan saat ini.');
+          } else if (res.reason === 'already_completed') {
+            setNotice(`Kamu sudah lulus ${level}.`);
+          } else if (res.reason === 'prerequisite_not_met') {
+            setNotice('Lulus jenjang sebelumnya dulu.');
+          } else {
+            setNotice('Buat KTP dulu sebelum mendaftar sekolah.');
+          }
+          return;
+        }
+        setEducation(res.education);
+        setNotice(`Berhasil mendaftar ${level}! Poin belajar mulai berjalan.`);
+      } catch {
+        setNotice('Gagal mendaftar sekolah. Periksa koneksi internetmu.');
+      }
+    },
+    [authUser, ktp],
+  );
+
+  const handleSubmitLesson = useCallback(
+    async (level: StudyingLevel, pointsEarned: number): Promise<boolean> => {
+      if (!authUser || !ktp) {
+        setIsBelajarOpen(false);
+        setIsOnboardingOpen(true);
+        return false;
+      }
+      try {
+        const res = await submitLessonPointsInCloud(authUser.uid, level, pointsEarned);
+        if (!res.ok) {
+          if (res.education) setEducation(res.education);
+          if (res.reason === 'cooldown') {
+            setNotice('Jeda pelajaran belum selesai. Tunggu beberapa menit lagi.');
+          } else if (res.reason === 'already_full') {
+            setNotice('Poin belajar sudah penuh! Ambil ijazahmu sekarang.');
+          } else {
+            setNotice('Gagal menyimpan poin pelajaran.');
+          }
+          return false;
+        }
+        setEducation(res.education);
+        if (res.pointsAdded > 0) {
+          setNotice(`Pelajaran selesai! +${res.pointsAdded} poin belajar.`);
+        } else {
+          setNotice('Pelajaran selesai. Terus semangat belajar!');
+        }
+        return true;
+      } catch {
+        setNotice('Gagal menyimpan poin pelajaran. Periksa koneksimu.');
+        return false;
+      }
+    },
+    [authUser, ktp],
+  );
+
+  const handleClaimDiploma = useCallback(
+    async (level: StudyingLevel) => {
+      if (!authUser || !ktp) return;
+      try {
+        const res = await claimDiplomaInCloud(authUser.uid, level);
+        if (!res.ok) {
+          if (res.education) setEducation(res.education);
+          if (res.reason === 'already_claimed') {
+            setNotice(`Ijazah ${level} sudah diambil sebelumnya.`);
+          } else if (res.reason === 'not_ready') {
+            setNotice('Poin belajar belum cukup untuk lulus.');
+          }
+          return;
+        }
+        setEducation(res.education);
+        const bonus = getEducationBonusPct(res.graduatedLevel);
+        if (res.graduatedLevel === 'SMP') {
+          setNotice(`Selamat! Kamu lulus SMP (+${bonus}% gaji) & 12 pekerjaan baru terbuka!`);
+        } else {
+          setNotice(`Selamat! Kamu lulus ${res.graduatedLevel} (+${bonus}% gaji)!`);
+        }
+      } catch {
+        setNotice('Gagal mengambil ijazah. Coba lagi sebentar.');
+      }
+    },
+    [authUser, ktp],
+  );
+
   const handleStartShift = useCallback(
     async (offer: CalculatedJobOffer) => {
       if (!authUser || !ktp) {
         setIsJobsOpen(false);
         setIsOnboardingOpen(true);
+        return;
+      }
+      if (offer.isLocked) {
+        setNotice(`Butuh ijazah ${offer.job.requiredEducation} untuk pekerjaan ini.`);
         return;
       }
       if (activeShift) {
@@ -1054,6 +1192,7 @@ export default function App() {
         setIsWorldSheetOpen(false);
         setIsJobsOpen(false);
         setIsGajikuOpen(false);
+        setIsBelajarOpen(false);
         setIsHouseOpen(false);
         clearBuildingPopup();
         setIsProfileOpen(true);
@@ -1065,6 +1204,7 @@ export default function App() {
         setIsProfileOpen(false);
         setIsJobsOpen(false);
         setIsGajikuOpen(false);
+        setIsBelajarOpen(false);
         setIsCountryPanelOpen(false);
         clearBuildingPopup();
         setIsHouseOpen(true);
@@ -1081,7 +1221,7 @@ export default function App() {
 
   const activeTab: NavTabId = isHouseOpen
     ? 'rumah'
-    : isProfileOpen || isJobsOpen || isGajikuOpen
+    : isProfileOpen || isJobsOpen || isGajikuOpen || isBelajarOpen
       ? 'diri'
       : 'dunia';
 
@@ -1186,6 +1326,7 @@ export default function App() {
           !isProfileOpen &&
           !isJobsOpen &&
           !isGajikuOpen &&
+          !isBelajarOpen &&
           !isChatOpen
             ? activeSuggestion
             : null
@@ -1212,6 +1353,7 @@ export default function App() {
           !isProfileOpen &&
           !isJobsOpen &&
           !isGajikuOpen &&
+          !isBelajarOpen &&
           !isHouseOpen &&
           !isChatOpen
             ? house
@@ -1227,6 +1369,7 @@ export default function App() {
           !isProfileOpen &&
           !isJobsOpen &&
           !isGajikuOpen &&
+          !isBelajarOpen &&
           !isHouseOpen &&
           !isChatOpen &&
           !isOnboardingOpen
@@ -1249,6 +1392,7 @@ export default function App() {
           !isProfileOpen &&
           !isJobsOpen &&
           !isGajikuOpen &&
+          !isBelajarOpen &&
           !isHouseOpen &&
           !isChatOpen
         }
@@ -1309,6 +1453,7 @@ export default function App() {
         onOpenWorldSheet={handleOpenWorldSheet}
         onOpenJobs={handleOpenJobs}
         onOpenGajiku={handleOpenGajiku}
+        onOpenBelajar={handleOpenBelajar}
         onLogout={handleLogout}
       />
 
@@ -1317,6 +1462,7 @@ export default function App() {
         isOpen={isJobsOpen}
         ktp={ktp}
         house={house}
+        educationLevel={education.educationLevel}
         walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : 'USD'}
         walletAmount={walletAmount}
         activeShift={activeShift}
@@ -1335,11 +1481,27 @@ export default function App() {
         isOpen={isGajikuOpen}
         ktp={ktp}
         house={house}
+        educationLevel={education.educationLevel}
         walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : 'USD'}
         jobSkills={jobSkills}
         onClose={() => setIsGajikuOpen(false)}
         onRequestKtp={() => {
           setIsGajikuOpen(false);
+          setIsOnboardingOpen(true);
+        }}
+      />
+
+      {/* Belajar Education Ladder & Lesson Quiz Sheet (opened from Menu Diri) */}
+      <BelajarSheet
+        isOpen={isBelajarOpen}
+        ktp={ktp}
+        education={education}
+        onClose={() => setIsBelajarOpen(false)}
+        onEnroll={handleEnrollStudy}
+        onSubmitLesson={handleSubmitLesson}
+        onClaimDiploma={handleClaimDiploma}
+        onRequestKtp={() => {
+          setIsBelajarOpen(false);
           setIsOnboardingOpen(true);
         }}
       />

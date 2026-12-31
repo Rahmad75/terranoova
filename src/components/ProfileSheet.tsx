@@ -32,12 +32,13 @@ interface ProfileSheetProps {
   walletAmount?: number;
   walletCurrency?: string | null;
   activeShift?: ActiveShift | null;
-  activeSubMenu?: 'kerja' | 'gajiku' | null;
+  activeSubMenu?: 'kerja' | 'gajiku' | 'belajar' | null;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
   onOpenWorldSheet: () => void;
   onOpenJobs?: () => void;
   onOpenGajiku?: () => void;
+  onOpenBelajar?: () => void;
   onLogout?: () => void;
 }
 
@@ -54,10 +55,11 @@ export function ProfileSheet({
   onOpenWorldSheet,
   onOpenJobs,
   onOpenGajiku,
+  onOpenBelajar,
   onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const [soonTab, setSoonTab] = useState<'belajar' | 'gelar' | null>(null);
+  const [soonTab, setSoonTab] = useState<'gelar' | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -232,11 +234,14 @@ export function ProfileSheet({
 
               <button
                 type="button"
-                onClick={() => setSoonTab((prev) => (prev === 'belajar' ? null : 'belajar'))}
+                onClick={() => {
+                  setSoonTab(null);
+                  onOpenBelajar?.();
+                }}
                 className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
-                  soonTab === 'belajar'
+                  activeSubMenu === 'belajar' && !soonTab
                     ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                    : 'bg-sky-50/70 hover:bg-sky-100/80 text-sky-900 border-sky-200/80'
                 }`}
               >
                 <BookOpen className="w-4 h-4 shrink-0" />
@@ -259,22 +264,12 @@ export function ProfileSheet({
 
             {soonTab ? (
               <div className="rounded-2xl bg-slate-50 border border-slate-200/90 px-3.5 py-3 flex items-center gap-3 animate-fade-in">
-                <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                    soonTab === 'belajar'
-                      ? 'bg-sky-100 text-sky-700'
-                      : 'bg-amber-100 text-amber-700'
-                  }`}
-                >
-                  {soonTab === 'belajar' ? (
-                    <BookOpen className="w-4.5 h-4.5" />
-                  ) : (
-                    <Trophy className="w-4.5 h-4.5" />
-                  )}
+                <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-amber-100 text-amber-700">
+                  <Trophy className="w-4.5 h-4.5" />
                 </div>
                 <div className="min-w-0">
                   <p className="text-[13px] font-extrabold text-slate-900">
-                    {soonTab === 'belajar' ? 'Belajar' : 'Gelar'}
+                    Gelar
                   </p>
                   <p className="text-[11.5px] font-semibold text-slate-500">
                     Segera hadir

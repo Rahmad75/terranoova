@@ -16,8 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
+import { type EducationLevel } from '../data/education';
 import {
-  EDUCATION_LABEL,
   formatWalletAmount,
   getGlobalShiftStage,
   getSortedJobOffers,
@@ -32,6 +32,7 @@ interface GajikuSheetProps {
   isOpen: boolean;
   ktp: PlayerKtp | null;
   house: PlayerHouse | null;
+  educationLevel: EducationLevel;
   walletCurrency: string;
   jobSkills: JobSkillsMap;
   onClose: () => void;
@@ -45,12 +46,14 @@ interface MultiplierRow {
   pct: number;
   icon: typeof Award;
   alwaysPlaceholder?: boolean;
+  hideNotAvailable?: boolean;
 }
 
 export function GajikuSheet({
   isOpen,
   ktp,
   house,
+  educationLevel,
   walletCurrency,
   jobSkills,
   onClose,
@@ -78,31 +81,32 @@ export function GajikuSheet({
     return getGlobalShiftStage(getTotalCompletedShifts(jobSkills));
   }, [jobSkills]);
 
-  const sortedOffers = useMemo(() => {
+  const unlockedOffers = useMemo(() => {
     return getSortedJobOffers({
       countryCode: ktp?.countryCode ?? '',
       currencyCode: effectiveCurrency,
       jobSkills,
       house,
-    });
-  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house]);
+      educationLevel,
+    }).filter((offer) => !offer.isLocked);
+  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house, educationLevel]);
 
-  const topThreeOffers = useMemo(() => sortedOffers.slice(0, 3), [sortedOffers]);
+  const topThreeOffers = useMemo(() => unlockedOffers.slice(0, 3), [unlockedOffers]);
 
   const selectedOffer = useMemo(() => {
     if (selectedJobId) {
-      const found = sortedOffers.find((o) => o.job.id === selectedJobId);
+      const found = unlockedOffers.find((o) => o.job.id === selectedJobId);
       if (found) return found;
     }
-    return sortedOffers[0] ?? null;
-  }, [sortedOffers, selectedJobId]);
+    return unlockedOffers[0] ?? null;
+  }, [unlockedOffers, selectedJobId]);
 
   // Reset default selection to rank #1 whenever sheet is reopened
   useEffect(() => {
-    if (isOpen && sortedOffers[0]) {
-      setSelectedJobId(sortedOffers[0].job.id);
+    if (isOpen && unlockedOffers[0]) {
+      setSelectedJobId(unlockedOffers[0].job.id);
     }
-  }, [isOpen, sortedOffers[0]?.job.id]);
+  }, [isOpen, unlockedOffers[0]?.job.id]);
 
   if (!isOpen) return null;
 
@@ -114,11 +118,12 @@ export function GajikuSheet({
           detail: `Karier Lv.${selectedOffer.careerLevel}`,
           pct: selectedOffer.skillPct,
           icon: Award,
+          hideNotAvailable: true,
         },
         {
           id: 'education',
           label: 'Pendidikan',
-          detail: EDUCATION_LABEL,
+          detail: educationLevel,
           pct: selectedOffer.educationPct,
           icon: GraduationCap,
         },
@@ -325,7 +330,7 @@ export function GajikuSheet({
                     onChange={(e) => setSelectedJobId(e.target.value as JobId)}
                     className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-[13px] font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 cursor-pointer"
                   >
-                    {sortedOffers.map((offer) => (
+                    {unlockedOffers.map((offer) => (
                       <option key={offer.job.id} value={offer.job.id}>
                         {offer.job.emoji} {offer.job.name} (Lv.{offer.careerLevel})
                       </option>
@@ -367,7 +372,7 @@ export function GajikuSheet({
                             >
                               {row.alwaysPlaceholder
                                 ? 'belum ada'
-                                : isActive
+                                : isActive || row.hideNotAvailable
                                   ? row.detail
                                   : `${row.detail} · belum ada`}
                             </p>

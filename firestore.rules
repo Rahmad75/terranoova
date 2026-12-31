@@ -172,6 +172,11 @@ service cloud.firestore {
           'walletAmount',
           'activeShift',
           'jobSkills',
+          'educationLevel',
+          'studyingLevel',
+          'studyStartedAt',
+          'studyPointsFromLessons',
+          'lastLessonAt',
           'createdAt',
           'updatedAt'
         ])
@@ -196,6 +201,11 @@ service cloud.firestore {
         && (!('walletAmount' in data) || (data.walletAmount is number && data.walletAmount >= 0 && data.walletAmount <= 1000000000000))
         && (!('activeShift' in data) || isValidActiveShift(data.activeShift))
         && (!('jobSkills' in data) || (data.jobSkills is map && data.jobSkills.size() <= 50))
+        && (!('educationLevel' in data) || (data.educationLevel is string && data.educationLevel in ['SD', 'SMP', 'SMA']))
+        && (!('studyingLevel' in data) || (data.studyingLevel == null || (data.studyingLevel is string && data.studyingLevel in ['SMP', 'SMA'])))
+        && (!('studyStartedAt' in data) || (data.studyStartedAt == null || (data.studyStartedAt is number && data.studyStartedAt >= 0)))
+        && (!('studyPointsFromLessons' in data) || (data.studyPointsFromLessons is number && data.studyPointsFromLessons >= 0 && data.studyPointsFromLessons <= 1000))
+        && (!('lastLessonAt' in data) || (data.lastLessonAt == null || (data.lastLessonAt is number && data.lastLessonAt >= 0)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -312,8 +322,14 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['activeShift', 'updatedAt'])
           // Action: Claim work shift salary (+walletAmount, +jobSkills, +5 XP, level, clear activeShift)
           || incoming().diff(existing()).affectedKeys().hasOnly(['walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'xp', 'level', 'updatedAt'])
+          // Action: Enroll in education level (SMP / SMA)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'updatedAt'])
+          // Action: Submit lesson quiz points
+          || incoming().diff(existing()).affectedKeys().hasOnly(['studyPointsFromLessons', 'lastLessonAt', 'updatedAt'])
+          // Action: Claim education diploma (upgrade educationLevel, clear studying state)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'updatedAt'])
           // Action: Safe per-field cloud + local backfill merge on login
-          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'updatedAt'])
         );
 
       allow delete: if false;

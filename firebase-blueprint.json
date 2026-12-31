@@ -108,6 +108,28 @@
           "type": "object",
           "description": "Map of jobId to { totalShift, level } career progress."
         },
+        "educationLevel": {
+          "type": "string",
+          "enum": ["SD", "SMP", "SMA"],
+          "description": "Highest claimed education diploma (defaults to SD for legacy players)."
+        },
+        "studyingLevel": {
+          "type": "string",
+          "enum": ["SMP", "SMA"],
+          "description": "Education level currently being studied, or null."
+        },
+        "studyStartedAt": {
+          "type": "number",
+          "description": "Epoch ms timestamp when current study enrollment started, or null."
+        },
+        "studyPointsFromLessons": {
+          "type": "number",
+          "description": "Accumulated study points earned from lesson quizzes for current studyingLevel."
+        },
+        "lastLessonAt": {
+          "type": "number",
+          "description": "Epoch ms timestamp of the latest completed lesson quiz, or null."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

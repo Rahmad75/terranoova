@@ -1,3 +1,8 @@
+import {
+  getEducationBonusPct,
+  hasEducationAtLeast,
+  type EducationLevel,
+} from './education';
 import { getHouseTier, type PlayerHouse } from '../utils/playerStorage';
 
 export type JobId =
@@ -12,15 +17,28 @@ export type JobId =
   | 'buruh_bangunan'
   | 'penjual_kaki_lima'
   | 'pengasuh_anak'
-  | 'penjaga_parkir';
+  | 'penjaga_parkir'
+  | 'sopir_bus'
+  | 'juru_masak'
+  | 'montir'
+  | 'satpam'
+  | 'tukang_roti'
+  | 'penjahit'
+  | 'penjual_bunga'
+  | 'tukang_daging'
+  | 'peternak_lebah'
+  | 'penambang'
+  | 'sopir_truk'
+  | 'pelaut';
 
 export interface JobDefinition {
   id: JobId;
   name: string;
   emoji: string;
-  /** Upah dasar per shift 1 menit dalam patokan Brunei (BND), rentang 80–130 */
+  /** Upah dasar per shift 1 menit dalam patokan Brunei (BND) */
   basePayBnd: number;
   description: string;
+  requiredEducation: EducationLevel;
 }
 
 export interface JobSkillEntry {
@@ -54,6 +72,7 @@ export interface CalculatedJobOffer {
   totalShift: number;
   nextLevelAt: number | null;
   isFeaturedCountryJob: boolean;
+  isLocked: boolean;
 }
 
 export const EDUCATION_LABEL = 'SD';
@@ -74,6 +93,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🧱',
     basePayBnd: 130,
     description: 'Bantu proyek konstruksi dan perbaikan bangunan kota.',
+    requiredEducation: 'SD',
   },
   {
     id: 'nelayan',
@@ -81,6 +101,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🎣',
     basePayBnd: 122,
     description: 'Melaut pagi hari dan menjual hasil tangkapan segar.',
+    requiredEducation: 'SD',
   },
   {
     id: 'tukang_cat',
@@ -88,6 +109,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🖌️',
     basePayBnd: 115,
     description: 'Mengecat ulang dinding rumah dan gedung sekitar.',
+    requiredEducation: 'SD',
   },
   {
     id: 'penjual_kaki_lima',
@@ -95,6 +117,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🍜',
     basePayBnd: 110,
     description: 'Berjualan makanan hangat di sudut jalan yang ramai.',
+    requiredEducation: 'SD',
   },
   {
     id: 'petani',
@@ -102,6 +125,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🌾',
     basePayBnd: 106,
     description: 'Merawat kebun pangan dan memanen hasil bumi.',
+    requiredEducation: 'SD',
   },
   {
     id: 'kurir',
@@ -109,6 +133,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '📦',
     basePayBnd: 102,
     description: 'Mengantar paket warga cepat dan aman ke alamat tujuan.',
+    requiredEducation: 'SD',
   },
   {
     id: 'penata_rambut',
@@ -116,6 +141,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '💇',
     basePayBnd: 98,
     description: 'Melayani potong dan rapikan rambut di pangkas lokal.',
+    requiredEducation: 'SD',
   },
   {
     id: 'pengasuh_anak',
@@ -123,6 +149,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🧸',
     basePayBnd: 95,
     description: 'Menjaga dan menemani anak-anak bermain di rumah.',
+    requiredEducation: 'SD',
   },
   {
     id: 'tukang_kebun',
@@ -130,6 +157,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🌿',
     basePayBnd: 92,
     description: 'Merapikan halaman, taman, dan tanaman hias warga.',
+    requiredEducation: 'SD',
   },
   {
     id: 'penjaga_toko',
@@ -137,6 +165,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🏪',
     basePayBnd: 88,
     description: 'Melayani pembeli dan merapikan rak toko kelontong.',
+    requiredEducation: 'SD',
   },
   {
     id: 'pembersih',
@@ -144,6 +173,7 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🧹',
     basePayBnd: 84,
     description: 'Membersihkan ruangan, toko, dan fasilitas umum.',
+    requiredEducation: 'SD',
   },
   {
     id: 'penjaga_parkir',
@@ -151,10 +181,113 @@ export const STARTER_JOBS: JobDefinition[] = [
     emoji: '🅿️',
     basePayBnd: 80,
     description: 'Mengatur kendaraan keluar-masuk area parkir ramai.',
+    requiredEducation: 'SD',
   },
 ];
 
-export const JOB_BY_ID: Record<JobId, JobDefinition> = STARTER_JOBS.reduce(
+/** 12 pekerjaan baru yang terbuka setelah lulus SMP (patokan Brunei 140–190 BND) */
+export const SMP_JOBS: JobDefinition[] = [
+  {
+    id: 'penambang',
+    name: 'Penambang',
+    emoji: '⛏️',
+    basePayBnd: 190,
+    description: 'Menggali mineral dan bahan bangunan di area tambang.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'pelaut',
+    name: 'Pelaut',
+    emoji: '⚓',
+    basePayBnd: 186,
+    description: 'Berlayar di kapal niaga menjaga muatan antar pelabuhan.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'sopir_truk',
+    name: 'Sopir Truk',
+    emoji: '🚛',
+    basePayBnd: 182,
+    description: 'Mengangkut logistik besar antar kota dan kawasan industri.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'montir',
+    name: 'Montir',
+    emoji: '🔧',
+    basePayBnd: 175,
+    description: 'Servis mesin mobil dan motor di bengkel lokal.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'peternak_lebah',
+    name: 'Peternak Lebah',
+    emoji: '🍯',
+    basePayBnd: 168,
+    description: 'Merawat koloni lebah dan memanen madu murni.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'juru_masak',
+    name: 'Juru Masak',
+    emoji: '👨‍🍳',
+    basePayBnd: 162,
+    description: 'Memasak hidangan lezat di dapur kedai dan rumah makan.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'tukang_daging',
+    name: 'Tukang Daging',
+    emoji: '🥩',
+    basePayBnd: 158,
+    description: 'Menyiapkan dan memotong daging segar di pasar.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'tukang_roti',
+    name: 'Tukang Roti',
+    emoji: '🥖',
+    basePayBnd: 154,
+    description: 'Memanggang roti dan kue segar setiap pagi.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'sopir_bus',
+    name: 'Sopir Bus',
+    emoji: '🚌',
+    basePayBnd: 148,
+    description: 'Mengemudikan bus kota mengantar penumpang tepat waktu.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'penjahit',
+    name: 'Penjahit',
+    emoji: '🧵',
+    basePayBnd: 145,
+    description: 'Menjahit dan memperbaiki pakaian warga sesuai ukuran.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'satpam',
+    name: 'Satpam',
+    emoji: '🛡️',
+    basePayBnd: 142,
+    description: 'Menjaga keamanan gedung, toko, dan perumahan.',
+    requiredEducation: 'SMP',
+  },
+  {
+    id: 'penjual_bunga',
+    name: 'Penjual Bunga',
+    emoji: '💐',
+    basePayBnd: 140,
+    description: 'Merangkai dan menjual bunga segar di kios kota.',
+    requiredEducation: 'SMP',
+  },
+];
+
+export const ALL_JOBS: JobDefinition[] = [...STARTER_JOBS, ...SMP_JOBS];
+
+export const JOB_BY_ID: Record<JobId, JobDefinition> = ALL_JOBS.reduce(
   (acc, job) => {
     acc[job.id] = job;
     return acc;
@@ -224,45 +357,45 @@ export const CURRENCY_FACTORS: Record<string, number> = {
 };
 
 /**
- * 2 pekerjaan unggulan per negara (+10% gaji).
+ * Pekerjaan unggulan per negara (+10% gaji).
  * Negara di luar daftar tidak mendapat bonus negara (+0%).
  */
-export const COUNTRY_FEATURED_JOBS: Record<string, [JobId, JobId]> = {
-  BN: ['nelayan', 'buruh_bangunan'],
-  ID: ['petani', 'penjual_kaki_lima'],
-  MY: ['penjaga_toko', 'buruh_bangunan'],
-  SG: ['kurir', 'pembersih'],
-  TH: ['penjual_kaki_lima', 'tukang_kebun'],
-  PH: ['pengasuh_anak', 'nelayan'],
-  VN: ['penjual_kaki_lima', 'petani'],
-  KH: ['petani', 'tukang_cat'],
-  LA: ['petani', 'tukang_kebun'],
-  MM: ['petani', 'nelayan'],
-  JP: ['nelayan', 'penata_rambut'],
-  KR: ['penata_rambut', 'kurir'],
-  CN: ['buruh_bangunan', 'kurir'],
-  IN: ['petani', 'penjaga_toko'],
-  PK: ['petani', 'penjaga_parkir'],
-  BD: ['penjual_kaki_lima', 'petani'],
-  AU: ['tukang_kebun', 'buruh_bangunan'],
-  NZ: ['petani', 'tukang_kebun'],
-  US: ['kurir', 'penjaga_parkir'],
-  CA: ['buruh_bangunan', 'kurir'],
-  BR: ['petani', 'penata_rambut'],
-  MX: ['penjual_kaki_lima', 'tukang_cat'],
-  GB: ['penjaga_toko', 'pembersih'],
-  DE: ['buruh_bangunan', 'kurir'],
-  FR: ['penata_rambut', 'tukang_kebun'],
-  IT: ['penjual_kaki_lima', 'tukang_cat'],
-  ES: ['nelayan', 'tukang_kebun'],
-  NL: ['tukang_kebun', 'kurir'],
-  SA: ['buruh_bangunan', 'penjaga_parkir'],
-  AE: ['buruh_bangunan', 'pembersih'],
-  QA: ['buruh_bangunan', 'kurir'],
-  TR: ['penjual_kaki_lima', 'penata_rambut'],
-  EG: ['penjaga_toko', 'petani'],
-  ZA: ['tukang_kebun', 'buruh_bangunan'],
-  NG: ['penjaga_toko', 'penjual_kaki_lima'],
+export const COUNTRY_FEATURED_JOBS: Record<string, JobId[]> = {
+  BN: ['nelayan', 'buruh_bangunan', 'pelaut'],
+  ID: ['petani', 'penjual_kaki_lima', 'juru_masak', 'pelaut'],
+  MY: ['penjaga_toko', 'buruh_bangunan', 'sopir_truk', 'montir'],
+  SG: ['kurir', 'pembersih', 'pelaut', 'satpam'],
+  TH: ['penjual_kaki_lima', 'tukang_kebun', 'juru_masak'],
+  PH: ['pengasuh_anak', 'nelayan', 'pelaut'],
+  VN: ['penjual_kaki_lima', 'petani', 'penjahit'],
+  KH: ['petani', 'tukang_cat', 'penjahit'],
+  LA: ['petani', 'tukang_kebun', 'peternak_lebah'],
+  MM: ['petani', 'nelayan', 'penambang'],
+  JP: ['nelayan', 'penata_rambut', 'juru_masak', 'montir'],
+  KR: ['penata_rambut', 'kurir', 'montir'],
+  CN: ['buruh_bangunan', 'kurir', 'penambang', 'sopir_truk'],
+  IN: ['petani', 'penjaga_toko', 'penjahit', 'sopir_bus'],
+  PK: ['petani', 'penjaga_parkir', 'penjahit'],
+  BD: ['penjual_kaki_lima', 'petani', 'penjahit'],
+  AU: ['tukang_kebun', 'buruh_bangunan', 'penambang', 'sopir_truk'],
+  NZ: ['petani', 'tukang_kebun', 'peternak_lebah'],
+  US: ['kurir', 'penjaga_parkir', 'sopir_truk', 'montir'],
+  CA: ['buruh_bangunan', 'kurir', 'penambang'],
+  BR: ['petani', 'penata_rambut', 'tukang_daging', 'sopir_bus'],
+  MX: ['penjual_kaki_lima', 'tukang_cat', 'juru_masak'],
+  GB: ['penjaga_toko', 'pembersih', 'sopir_bus', 'tukang_roti'],
+  DE: ['buruh_bangunan', 'kurir', 'montir', 'tukang_roti'],
+  FR: ['penata_rambut', 'tukang_kebun', 'tukang_roti', 'penjual_bunga'],
+  IT: ['penjual_kaki_lima', 'tukang_cat', 'juru_masak', 'penjahit'],
+  ES: ['nelayan', 'tukang_kebun', 'pelaut'],
+  NL: ['tukang_kebun', 'kurir', 'penjual_bunga', 'pelaut'],
+  SA: ['buruh_bangunan', 'penjaga_parkir', 'sopir_truk', 'satpam'],
+  AE: ['buruh_bangunan', 'pembersih', 'satpam'],
+  QA: ['buruh_bangunan', 'kurir', 'satpam'],
+  TR: ['penjual_kaki_lima', 'penata_rambut', 'tukang_roti', 'penjahit'],
+  EG: ['penjaga_toko', 'petani', 'sopir_bus'],
+  ZA: ['tukang_kebun', 'buruh_bangunan', 'penambang'],
+  NG: ['penjaga_toko', 'penjual_kaki_lima', 'sopir_bus'],
 };
 
 export function getCurrencyFactor(currencyCode: string): number {
@@ -427,9 +560,9 @@ export function getHouseSalaryBonusPct(house: PlayerHouse | null): number {
 
 export function isCountryFeaturedJob(countryCode: string | null | undefined, jobId: JobId): boolean {
   if (!countryCode) return false;
-  const pair = COUNTRY_FEATURED_JOBS[countryCode.toUpperCase()];
-  if (!pair) return false;
-  return pair[0] === jobId || pair[1] === jobId;
+  const list = COUNTRY_FEATURED_JOBS[countryCode.toUpperCase()];
+  if (!list) return false;
+  return list.includes(jobId);
 }
 
 export function getJobSkillEntry(jobSkills: JobSkillsMap | null | undefined, jobId: JobId): JobSkillEntry {
@@ -451,8 +584,17 @@ export function calculateJobOffer(params: {
   jobSkill: JobSkillEntry;
   house: PlayerHouse | null;
   totalCompletedShifts: number;
+  educationLevel?: EducationLevel;
 }): CalculatedJobOffer {
-  const { job, countryCode, currencyCode, jobSkill, house, totalCompletedShifts } = params;
+  const {
+    job,
+    countryCode,
+    currencyCode,
+    jobSkill,
+    house,
+    totalCompletedShifts,
+    educationLevel = 'SD',
+  } = params;
   const factor = getCurrencyFactor(currencyCode);
   const totalShift = Math.max(0, Math.floor(jobSkill.totalShift || 0));
   const careerLevel = getCareerLevelFromShifts(totalShift);
@@ -465,7 +607,7 @@ export function calculateJobOffer(params: {
     (MAX_CAREER_LEVEL - 1) * SKILL_BONUS_PER_LEVEL_PCT,
     (careerLevel - 1) * SKILL_BONUS_PER_LEVEL_PCT,
   );
-  const educationPct = EDUCATION_BONUS_PCT;
+  const educationPct = getEducationBonusPct(educationLevel);
   const featured = isCountryFeaturedJob(countryCode, job.id);
   const countryBonusPct = featured ? COUNTRY_BONUS_PCT : 0;
   const houseBonusPct = getHouseSalaryBonusPct(house);
@@ -473,6 +615,7 @@ export function calculateJobOffer(params: {
   const totalBonusPct = skillPct + educationPct + countryBonusPct + houseBonusPct;
   const finalPay = roundCurrencyNominal(rawBasePay * (1 + totalBonusPct / 100));
   const payPerMinute = Math.max(1, Math.round(finalPay / durationMin));
+  const isLocked = !hasEducationAtLeast(educationLevel, job.requiredEducation);
 
   return {
     job,
@@ -490,6 +633,7 @@ export function calculateJobOffer(params: {
     totalShift,
     nextLevelAt: getNextLevelThreshold(careerLevel),
     isFeaturedCountryJob: featured,
+    isLocked,
   };
 }
 
@@ -498,10 +642,11 @@ export function getSortedJobOffers(params: {
   currencyCode: string;
   jobSkills: JobSkillsMap;
   house: PlayerHouse | null;
+  educationLevel?: EducationLevel;
 }): CalculatedJobOffer[] {
-  const { countryCode, currencyCode, jobSkills, house } = params;
+  const { countryCode, currencyCode, jobSkills, house, educationLevel = 'SD' } = params;
   const totalCompletedShifts = getTotalCompletedShifts(jobSkills);
-  return STARTER_JOBS.map((job) =>
+  return ALL_JOBS.map((job) =>
     calculateJobOffer({
       job,
       countryCode,
@@ -509,8 +654,10 @@ export function getSortedJobOffers(params: {
       jobSkill: getJobSkillEntry(jobSkills, job.id),
       house,
       totalCompletedShifts,
+      educationLevel,
     }),
   ).sort((a, b) => {
+    if (a.isLocked !== b.isLocked) return a.isLocked ? 1 : -1;
     if (b.payPerMinute !== a.payPerMinute) return b.payPerMinute - a.payPerMinute;
     return b.finalPay - a.finalPay;
   });

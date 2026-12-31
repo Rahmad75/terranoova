@@ -7,14 +7,15 @@ import {
   Home,
   IdCard,
   Loader2,
+  Lock,
   Sparkles,
   TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
+import { getEducationBonusPct, type EducationLevel } from '../data/education';
 import {
-  EDUCATION_LABEL,
   formatShiftCountdown,
   formatWalletAmount,
   getGlobalShiftStage,
@@ -34,6 +35,7 @@ interface JobsSheetProps {
   isOpen: boolean;
   ktp: PlayerKtp | null;
   house: PlayerHouse | null;
+  educationLevel: EducationLevel;
   walletCurrency: string;
   walletAmount: number;
   activeShift: ActiveShift | null;
@@ -48,6 +50,7 @@ export function JobsSheet({
   isOpen,
   ktp,
   house,
+  educationLevel,
   walletCurrency,
   walletAmount,
   activeShift,
@@ -86,6 +89,7 @@ export function JobsSheet({
   }, [ktp]);
 
   const effectiveCurrency = (walletCurrency || citizenCountry?.currencyCode || 'USD').toUpperCase();
+  const educationBonusPct = getEducationBonusPct(educationLevel);
 
   const shiftStage = useMemo(() => {
     return getGlobalShiftStage(getTotalCompletedShifts(jobSkills));
@@ -97,8 +101,9 @@ export function JobsSheet({
       currencyCode: effectiveCurrency,
       jobSkills,
       house,
+      educationLevel,
     });
-  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house]);
+  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house, educationLevel]);
 
   if (!isOpen) return null;
 
@@ -162,7 +167,7 @@ export function JobsSheet({
                 Kerja
               </h2>
               <p className="text-[11.5px] font-semibold text-slate-500 truncate">
-                Pekerjaan awal lulusan {EDUCATION_LABEL} · +{SHIFT_XP_REWARD} XP per shift
+                Pendidikan {educationLevel} (+{educationBonusPct}%) · +{SHIFT_XP_REWARD} XP per shift
               </p>
             </div>
           </div>
@@ -219,7 +224,7 @@ export function JobsSheet({
                 <div className="flex flex-col items-end gap-1 shrink-0">
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/90 border border-emerald-200/80 text-[10.5px] font-bold text-slate-700">
                     <GraduationCap className="w-3 h-3 text-teal-600" />
-                    {EDUCATION_LABEL} +3%
+                    {educationLevel} +{educationBonusPct}%
                   </span>
                   <span className="text-[10px] font-semibold text-slate-500">
                     Terpisah dari Gold
@@ -341,37 +346,63 @@ export function JobsSheet({
             <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 space-y-2.5 pb-safe">
               {sortedOffers.map((offer) => {
                 const isStartingThis = startingJobId === offer.job.id;
-                const isDisabled = Boolean(activeShift) || startingJobId !== null;
+                const isLocked = offer.isLocked;
+                const isDisabled = isLocked || Boolean(activeShift) || startingJobId !== null;
                 const isActiveThis = activeShift?.jobId === offer.job.id;
 
                 return (
                   <article
                     key={offer.job.id}
                     className={`rounded-2xl border p-3 transition-colors ${
-                      offer.isFeaturedCountryJob
-                        ? 'bg-emerald-50/40 border-emerald-200'
-                        : 'bg-white border-slate-200/90'
+                      isLocked
+                        ? 'bg-slate-50/90 border-slate-200/80 opacity-75'
+                        : offer.isFeaturedCountryJob
+                          ? 'bg-emerald-50/40 border-emerald-200'
+                          : 'bg-white border-slate-200/90'
                     }`}
                   >
                     {/* Card top row */}
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="flex items-start gap-2.5 min-w-0">
-                        <div className="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-center text-[24px] shrink-0">
+                        <div
+                          className={`w-11 h-11 rounded-xl border flex items-center justify-center text-[24px] shrink-0 ${
+                            isLocked
+                              ? 'bg-slate-100 border-slate-200 grayscale'
+                              : 'bg-slate-50 border-slate-200/80'
+                          }`}
+                        >
                           {offer.job.emoji}
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <h3 className="text-[14px] font-extrabold text-slate-900 leading-tight">
+                            <h3
+                              className={`text-[14px] font-extrabold leading-tight ${
+                                isLocked ? 'text-slate-500' : 'text-slate-900'
+                              }`}
+                            >
                               {offer.job.name}
                             </h3>
-                            {offer.isFeaturedCountryJob && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9.5px] font-bold leading-none">
-                                Unggulan {ktp.countryCode}
+                            {isLocked ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-200 text-slate-600 text-[9.5px] font-bold leading-none">
+                                <Lock className="w-2.5 h-2.5" />
+                                Butuh ijazah {offer.job.requiredEducation}
                               </span>
+                            ) : (
+                              offer.isFeaturedCountryJob && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9.5px] font-bold leading-none">
+                                  Unggulan {ktp.countryCode}
+                                </span>
+                              )
                             )}
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[10.5px] font-bold">
-                            <span className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200/80 text-sky-800 tabular-nums">
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md border tabular-nums ${
+                                isLocked
+                                  ? 'bg-slate-100 border-slate-200 text-slate-500'
+                                  : 'bg-sky-50 border-sky-200/80 text-sky-800'
+                              }`}
+                            >
                               Karier Lv.{offer.careerLevel}
                             </span>
                             <span className="text-slate-500 tabular-nums">
@@ -412,7 +443,7 @@ export function JobsSheet({
                         </div>
 
                         <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Pendidikan {EDUCATION_LABEL}</span>
+                          <span className="text-slate-500">Pendidikan {educationLevel}</span>
                           <span className="font-bold text-teal-700 tabular-nums">
                             +{offer.educationPct}%
                           </span>
@@ -452,7 +483,11 @@ export function JobsSheet({
                         <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
                           Perkiraan gaji (+{offer.totalBonusPct}%)
                         </p>
-                        <p className="text-[15px] font-black text-emerald-700 tabular-nums leading-tight truncate">
+                        <p
+                          className={`text-[15px] font-black tabular-nums leading-tight truncate ${
+                            isLocked ? 'text-slate-500' : 'text-emerald-700'
+                          }`}
+                        >
                           {formatWalletAmount(offer.finalPay, offer.currencyCode)}
                         </p>
                         <p className="text-[10.5px] font-bold text-slate-500 tabular-nums">
@@ -465,14 +500,21 @@ export function JobsSheet({
                         onClick={() => handleStart(offer)}
                         disabled={isDisabled}
                         className={`h-10 px-3.5 rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all ${
-                          isActiveThis
-                            ? 'bg-amber-100 text-amber-800 border border-amber-300 cursor-not-allowed'
-                            : isDisabled
-                              ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                              : 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm cursor-pointer active:scale-[0.98]'
+                          isLocked
+                            ? 'bg-slate-200/90 text-slate-500 cursor-not-allowed'
+                            : isActiveThis
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300 cursor-not-allowed'
+                              : isDisabled
+                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                : 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm cursor-pointer active:scale-[0.98]'
                         }`}
                       >
-                        {isStartingThis ? (
+                        {isLocked ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            Terkunci
+                          </>
+                        ) : isStartingThis ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             Mulai…
