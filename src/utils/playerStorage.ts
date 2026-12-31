@@ -9,6 +9,26 @@ export interface PlayerKtp {
   issuedAtIso: string;
 }
 
+export type HouseTierId = 'sangat_langka' | 'kecil' | 'standar';
+
+export interface HouseTierInfo {
+  id: HouseTierId;
+  label: string;
+  incomeBonusPct: number;
+}
+
+export const MAX_CLAIMABLE_AREA_M2 = 100;
+
+export function getHouseTier(areaM2: number): HouseTierInfo {
+  if (areaM2 < 30) {
+    return { id: 'sangat_langka', label: 'Sangat Langka', incomeBonusPct: 20 };
+  }
+  if (areaM2 <= 60) {
+    return { id: 'kecil', label: 'Kecil', incomeBonusPct: 10 };
+  }
+  return { id: 'standar', label: 'Standar', incomeBonusPct: 0 };
+}
+
 export interface PlayerHouse {
   countryCode: string;
   countryName: string;
@@ -18,7 +38,10 @@ export interface PlayerHouse {
   /** Outer ring of the claimed building footprint in [lng, lat] */
   footprintRing: [number, number][];
   baseAreaM2: number;
-  isRare: boolean; // baseAreaM2 < 15
+  isRare: boolean; // kept for backward compatibility with existing saves
+  tier?: HouseTierId;
+  tierLabel?: string;
+  incomeBonusPct?: number;
   level: number; // 1..10
   pendingLevel: number | null;
   buildStartedAt: number | null; // epoch ms
@@ -109,6 +132,7 @@ export function loadHouse(): PlayerHouse | null {
     ) {
       return null;
     }
+    const derivedTier = getHouseTier(parsed.baseAreaM2);
     const loaded: PlayerHouse = {
       countryCode: parsed.countryCode.toUpperCase(),
       countryName: typeof parsed.countryName === 'string' ? parsed.countryName : parsed.countryCode,
@@ -118,6 +142,9 @@ export function loadHouse(): PlayerHouse | null {
       footprintRing: parsed.footprintRing as [number, number][],
       baseAreaM2: parsed.baseAreaM2,
       isRare: Boolean(parsed.isRare ?? parsed.baseAreaM2 < 15),
+      tier: parsed.tier ?? derivedTier.id,
+      tierLabel: typeof parsed.tierLabel === 'string' ? parsed.tierLabel : derivedTier.label,
+      incomeBonusPct: typeof parsed.incomeBonusPct === 'number' ? parsed.incomeBonusPct : derivedTier.incomeBonusPct,
       level: Math.max(1, Math.min(10, Math.floor(parsed.level))),
       pendingLevel: typeof parsed.pendingLevel === 'number' ? parsed.pendingLevel : null,
       buildStartedAt: typeof parsed.buildStartedAt === 'number' ? parsed.buildStartedAt : null,

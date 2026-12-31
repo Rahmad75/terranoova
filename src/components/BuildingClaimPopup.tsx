@@ -1,4 +1,5 @@
 import { Home, Lock, Sparkles, X } from 'lucide-react';
+import { getHouseTier, MAX_CLAIMABLE_AREA_M2 } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
 
 export interface TappedBuildingInfo {
@@ -24,8 +25,8 @@ export function BuildingClaimPopup({
   if (!building && !wrongCountryName) return null;
 
   const areaM2 = building?.areaM2 ?? 0;
-  const isTooLarge = areaM2 > 30;
-  const isRare = !isTooLarge && areaM2 < 15;
+  const isTooLarge = areaM2 > MAX_CLAIMABLE_AREA_M2;
+  const tier = building && !isTooLarge ? getHouseTier(areaM2) : null;
 
   return (
     <div
@@ -66,13 +67,26 @@ export function BuildingClaimPopup({
                   <p className="text-[15px] font-extrabold text-slate-900 tabular-nums">
                     Luas dasar: {formatAreaM2(building.areaM2)}
                   </p>
-                  {isRare && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-400 text-amber-950 text-[10.5px] font-black shadow-sm">
-                      <Sparkles className="w-3 h-3" />
-                      Sangat Langka!
+                  {tier && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-black shadow-sm ${
+                        tier.id === 'sangat_langka'
+                          ? 'bg-gradient-to-r from-amber-400 to-yellow-400 text-amber-950'
+                          : tier.id === 'kecil'
+                            ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                            : 'bg-slate-100 text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {tier.id === 'sangat_langka' && <Sparkles className="w-3 h-3" />}
+                      {tier.label}
                     </span>
                   )}
                 </div>
+                {tier && (
+                  <p className="text-[11.5px] font-bold text-emerald-700 mt-1 tabular-nums">
+                    Bonus pendapatan rumah: +{tier.incomeBonusPct}%
+                  </p>
+                )}
                 {building.cityName && (
                   <p className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
                     {building.cityName}
@@ -106,7 +120,7 @@ export function BuildingClaimPopup({
                   className="w-full h-10 rounded-xl bg-slate-200 text-slate-500 text-[12.5px] font-bold flex items-center justify-center gap-1.5 cursor-not-allowed"
                 >
                   <Lock className="w-3.5 h-3.5" />
-                  Klaim Terkunci (maks. 30 m²)
+                  Klaim Terkunci (maks. 100 m²)
                 </button>
               </div>
             ) : (

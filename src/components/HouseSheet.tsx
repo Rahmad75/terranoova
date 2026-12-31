@@ -17,7 +17,7 @@ import {
   getInstantFinishDiamondCost,
   HOUSE_LEVELS,
 } from '../data/houseLevels';
-import type { PlayerHouse } from '../utils/playerStorage';
+import { getHouseTier, type PlayerHouse } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
 import { HouseModelPreview } from './HouseModelPreview';
 
@@ -149,7 +149,7 @@ export function HouseSheet({
                   Kamu belum punya rumah pertama
                 </h3>
                 <p className="mt-1.5 text-[12.5px] text-slate-500 leading-relaxed max-w-[280px] mx-auto">
-                  Zoom peta di negara kewarganegaraanmu ({citizenshipName}), lalu ketuk bangunan dengan luas dasar maksimal 30 m² untuk mengklaim rumah pertamamu gratis.
+                  Zoom peta di negara kewarganegaraanmu ({citizenshipName}), lalu ketuk bangunan dengan luas dasar maksimal 100 m² untuk mengklaim rumah pertamamu gratis.
                 </p>
               </div>
               <button
@@ -163,18 +163,37 @@ export function HouseSheet({
           ) : (
             <>
               {/* Model preview matching current level */}
-              <div className="relative rounded-2xl overflow-hidden border border-slate-100 shadow-sm">
-                <HouseModelPreview level={house.level} className="w-full h-40 block" />
-                <div className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/92 backdrop-blur-sm border border-white text-[11px] font-extrabold text-slate-800 shadow-sm">
-                  <span>Level {house.level} dari 10</span>
-                </div>
-                {house.isRare && (
-                  <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-400 to-yellow-400 text-amber-950 text-[10.5px] font-black shadow-sm">
-                    <Sparkles className="w-3 h-3" />
-                    Sangat Langka!
+              {(() => {
+                const derivedTier = getHouseTier(house.baseAreaM2);
+                const tierId = house.tier ?? derivedTier.id;
+                const tierLabel = house.tierLabel ?? derivedTier.label;
+                const bonusPct =
+                  typeof house.incomeBonusPct === 'number'
+                    ? house.incomeBonusPct
+                    : derivedTier.incomeBonusPct;
+                return (
+                  <div className="relative rounded-2xl overflow-hidden border border-slate-100 shadow-sm">
+                    <HouseModelPreview level={house.level} className="w-full h-40 block" />
+                    <div className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/92 backdrop-blur-sm border border-white text-[11px] font-extrabold text-slate-800 shadow-sm">
+                      <span>Level {house.level} dari 10</span>
+                    </div>
+                    <div
+                      className={`absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-black shadow-sm ${
+                        tierId === 'sangat_langka'
+                          ? 'bg-gradient-to-r from-amber-400 to-yellow-400 text-amber-950'
+                          : tierId === 'kecil'
+                            ? 'bg-sky-100/95 text-sky-900 border border-sky-200'
+                            : 'bg-white/92 text-slate-700 border border-slate-200'
+                      }`}
+                    >
+                      {tierId === 'sangat_langka' && <Sparkles className="w-3 h-3" />}
+                      <span>
+                        {tierLabel} · +{bonusPct}%
+                      </span>
+                    </div>
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               {/* Name & facts */}
               <div className="space-y-2.5">
@@ -209,10 +228,14 @@ export function HouseSheet({
                     <Ruler className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
                     <div className="min-w-0">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                        Luas Dasar Asli
+                        Luas Dasar & Bonus
                       </p>
                       <p className="text-[12px] font-bold text-slate-800 tabular-nums truncate">
-                        {formatAreaM2(house.baseAreaM2)}
+                        {formatAreaM2(house.baseAreaM2)} · +
+                        {typeof house.incomeBonusPct === 'number'
+                          ? house.incomeBonusPct
+                          : getHouseTier(house.baseAreaM2).incomeBonusPct}
+                        %
                       </p>
                     </div>
                   </div>
