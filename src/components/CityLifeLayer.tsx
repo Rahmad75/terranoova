@@ -7,17 +7,19 @@ import {
   NPC_PHRASES,
   type NpcPhrase,
 } from '../data/cityLifeData';
-import { createTreeSprites, type TreeSprites } from '../utils/citySprites';
+import { createTreeSprites } from '../utils/citySprites';
 
 // Hard performance caps
 const MAX_TREES = 80;
 const MIN_TARGET_TREES = 40;
 const MAX_NPCS = 12;
 const MAX_VEHICLES = 10; // 8 cars + 2 motorcycles
+const MAX_BUILDING_POLYS = 2500;
 
 // Real-world dimensions in METERS
+const EARTH_CIRCUMFERENCE_M = 40075016.686;
 const NPC_HEIGHT_M = 1.7;
-const NPC_VISUAL_SCALE = 1.4; // 1.4x visual readability boost at close zoom (still smaller than houses)
+const NPC_VISUAL_SCALE = 1.4; // 1.4x visual readability boost (still smaller than houses)
 const VEHICLE_LANE_OFFSET_M = 1.8; // Strict 1.8m perpendicular lane offset in world meters
 const TREE_BROADLEAF_HEIGHT_M = 6.0;
 const TREE_PALM_HEIGHT_M = 8.0;
@@ -32,33 +34,44 @@ const MIN_VEHICLE_ZOOM = 15.5;
 const MIN_NPC_ZOOM = 16;
 const SCAN_MIN_ZOOM = 14.8;
 
-const CAR_COLORS = [
-  '#ef4444',
-  '#3b82f6',
-  '#f59e0b',
-  '#10b981',
-  '#06b6d4',
-  '#f97316',
-  '#f8fafc',
-  '#8b5cf6',
+const CUSTOM_LAYER_ID = 'terranoova-city-life-3d';
+
+const CAR_COLORS: [number, number, number][] = [
+  [0.937, 0.267, 0.267], // #ef4444
+  [0.231, 0.510, 0.965], // #3b82f6
+  [0.961, 0.620, 0.043], // #f59e0b
+  [0.063, 0.725, 0.506], // #10b981
+  [0.024, 0.714, 0.831], // #06b6d4
+  [0.976, 0.451, 0.086], // #f97316
+  [0.955, 0.965, 0.980], // #f4f6fa
+  [0.545, 0.361, 0.965], // #8b5cf6
 ];
-const MOTO_COLORS = ['#ec4899', '#14b8a6'];
-const NPC_SHIRT_COLORS = [
-  '#0d9488',
-  '#e11d48',
-  '#2563eb',
-  '#d97706',
-  '#7c3aed',
-  '#059669',
-  '#ea580c',
-  '#475569',
+const MOTO_COLORS: [number, number, number][] = [
+  [0.925, 0.286, 0.600], // #ec4899
+  [0.078, 0.722, 0.651], // #14b8a6
+];
+const NPC_SHIRT_COLORS: [number, number, number][] = [
+  [0.051, 0.580, 0.533], // #0d9488
+  [0.882, 0.114, 0.282], // #e11d48
+  [0.145, 0.388, 0.922], // #2563eb
+  [0.851, 0.467, 0.024], // #d97706
+  [0.486, 0.227, 0.929], // #7c3aed
+  [0.020, 0.588, 0.412], // #059669
+  [0.918, 0.345, 0.047], // #ea580c
+  [0.278, 0.333, 0.412], // #475569
+];
+const NPC_HAIR_COLORS: [number, number, number][] = [
+  [0.231, 0.141, 0.086],
+  [0.118, 0.161, 0.231],
+  [0.357, 0.227, 0.141],
 ];
 
 type LngLat = [number, number];
+type RGB = [number, number, number];
 
 interface RoadSegment {
   coords: LngLat[];
-  cumDist: number[]; // meters
+  cumDist: number[];
   totalDist: number;
   isMajor: boolean;
   roadHalfWidthM: number;
@@ -66,8 +79,9 @@ interface RoadSegment {
   onScreen: boolean;
 }
 
-interface BuildingPoly {
-  ring: number[][];
+interface BuildingFootprint {
+  outer: number[][];
+  holes: number[][][];
   minLng: number;
   maxLng: number;
   minLat: number;
@@ -78,39 +92,38 @@ interface TreeEntity {
   lng: number;
   lat: number;
   isPalm: boolean;
-  scaleVar: number; // subtle ±10% natural variation around exact 6m/8m
+  scaleVar: number;
 }
 
 interface NpcEntity {
   roadIdx: number;
   dist: number;
   dir: 1 | -1;
-  speed: number; // m/s
-  sideOffsetM: number; // meters from centerline
-  shirtColor: string;
-  hairColor: string;
+  speed: number;
+  sideOffsetM: number;
+  shirtRgb: RGB;
+  hairRgb: RGB;
   walkPhase: number;
   lng: number;
   lat: number;
+  headingMercRad: number;
 }
 
 interface VehicleEntity {
   roadIdx: number;
   dist: number;
   dir: 1 | -1;
-  baseSpeed: number; // m/s
+  baseSpeed: number;
   speed: number;
   isMoto: boolean;
-  color: string;
+  rgb: RGB;
   alpha: number;
   fadeState: 'in' | 'active' | 'out';
   stuckTime: number;
   hasHeading: boolean;
   lng: number;
   lat: number;
-  nextLng: number;
-  nextLat: number;
-  headingRad: number;
+  headingMercRad: number;
 }
 
 interface ActiveBubble {
@@ -124,6 +137,8 @@ interface CityLifeLayerProps {
   selectedCountry: Country | null;
 }
 
+// ---------- Pure Math Helpers ----------
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -131,6 +146,20 @@ function clamp(v: number, min: number, max: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function lngLatToMercator(lng: number, lat: number, altitudeM = 0): [number, number, number] {
+  const x = (180 + lng) / 360;
+  const clampedLat = clamp(lat, -85.051129, 85.051129);
+  const sinLat = Math.sin((clampedLat * Math.PI) / 180);
+  const y = 0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI);
+  const mScale = 1 / (EARTH_CIRCUMFERENCE_M * Math.cos((clampedLat * Math.PI) / 180));
+  return [x, y, altitudeM * mScale];
+}
+
+function mercatorScalePerMeter(lat: number): number {
+  const clampedLat = clamp(lat, -85.051129, 85.051129);
+  return 1 / (EARTH_CIRCUMFERENCE_M * Math.cos((clampedLat * Math.PI) / 180));
 }
 
 function distMeters(a: LngLat, b: LngLat): number {
@@ -159,30 +188,6 @@ function pointInRing(lng: number, lat: number, ring: number[][]): boolean {
   return inside;
 }
 
-function getBuildingPoly(ring: number[][]): BuildingPoly | null {
-  if (ring.length < 3) return null;
-  let minLng = Infinity;
-  let maxLng = -Infinity;
-  let minLat = Infinity;
-  let maxLat = -Infinity;
-  for (const pt of ring) {
-    if (pt[0] < minLng) minLng = pt[0];
-    if (pt[0] > maxLng) maxLng = pt[0];
-    if (pt[1] < minLat) minLat = pt[1];
-    if (pt[1] > maxLat) maxLat = pt[1];
-  }
-  return { ring, minLng, maxLng, minLat, maxLat };
-}
-
-function isPointInsideAnyBuildingPoly(lng: number, lat: number, polys: BuildingPoly[]): boolean {
-  for (let i = 0; i < polys.length; i++) {
-    const b = polys[i];
-    if (lng < b.minLng || lng > b.maxLng || lat < b.minLat || lat > b.maxLat) continue;
-    if (pointInRing(lng, lat, b.ring)) return true;
-  }
-  return false;
-}
-
 function pointToSegmentDistMeters(pt: LngLat, a: LngLat, b: LngLat): number {
   const cosLat = Math.cos(((a[1] + b[1]) * 0.5 * Math.PI) / 180) || 1;
   const px = (pt[0] - a[0]) * 111320 * cosLat;
@@ -192,6 +197,83 @@ function pointToSegmentDistMeters(pt: LngLat, a: LngLat, b: LngLat): number {
   const lenSq = bx * bx + by * by;
   const t = lenSq > 0 ? clamp((px * bx + py * by) / lenSq, 0, 1) : 0;
   return Math.hypot(px - bx * t, py - by * t);
+}
+
+function buildFootprint(rings: number[][][]): BuildingFootprint | null {
+  if (!rings || rings.length === 0 || rings[0].length < 3) return null;
+  const outer = rings[0];
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (let i = 0; i < outer.length; i++) {
+    const x = outer[i][0];
+    const y = outer[i][1];
+    if (x < minLng) minLng = x;
+    if (x > maxLng) maxLng = x;
+    if (y < minLat) minLat = y;
+    if (y > maxLat) maxLat = y;
+  }
+  return {
+    outer,
+    holes: rings.slice(1).filter((h) => h && h.length >= 3),
+    minLng,
+    maxLng,
+    minLat,
+    maxLat,
+  };
+}
+
+function isPointInsideBuilding(
+  lng: number,
+  lat: number,
+  buildings: BuildingFootprint[],
+  marginM = 0,
+): boolean {
+  const degLat = marginM / 110540;
+  const degLng = marginM / (111320 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (
+      lng < b.minLng - degLng ||
+      lng > b.maxLng + degLng ||
+      lat < b.minLat - degLat ||
+      lat > b.maxLat + degLat
+    ) {
+      continue;
+    }
+
+    const insideOuter = pointInRing(lng, lat, b.outer);
+    if (insideOuter) {
+      // Respect building courtyard holes (courtyards are outside the solid walls)
+      let inHole = false;
+      for (let h = 0; h < b.holes.length; h++) {
+        if (pointInRing(lng, lat, b.holes[h])) {
+          inHole = true;
+          break;
+        }
+      }
+      if (!inHole) return true;
+    }
+
+    // Small safety margin near exterior walls
+    if (marginM > 0) {
+      const pt: LngLat = [lng, lat];
+      for (let k = 0; k < b.outer.length - 1; k++) {
+        if (
+          pointToSegmentDistMeters(
+            pt,
+            [b.outer[k][0], b.outer[k][1]],
+            [b.outer[k + 1][0], b.outer[k + 1][1]],
+          ) < marginM
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function isPointOnAnyRoad(lng: number, lat: number, roads: RoadSegment[], padM = 0): boolean {
@@ -274,6 +356,24 @@ function sampleSegmentAtDist(
   return { lng, lat, nextLng, nextLat };
 }
 
+function segmentIntersectsBuildings(
+  seg: RoadSegment,
+  sideOffsetM: number,
+  dir: 1 | -1,
+  buildings: BuildingFootprint[],
+  marginM: number,
+): boolean {
+  const steps = Math.min(18, Math.max(3, Math.ceil(seg.totalDist / 12)));
+  for (let s = 0; s <= steps; s++) {
+    const d = (seg.totalDist * s) / steps;
+    const p = sampleSegmentAtDist(seg, d, sideOffsetM, dir);
+    if (isPointInsideBuilding(p.lng, p.lat, buildings, marginM)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function wrapTextLines(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -301,11 +401,6 @@ function wrapTextLines(
   return lines;
 }
 
-/**
- * Picks up to `count` road indices spatially distributed across the viewport
- * grid so NPCs and vehicles spread naturally across the whole screen rather
- * than clumping on a single intersection.
- */
 function pickSpreadRoadIndices(
   roads: RoadSegment[],
   candidates: number[],
@@ -323,7 +418,7 @@ function pickSpreadRoadIndices(
   const spanLng = Math.max(1e-6, east - west);
   const spanLat = Math.max(1e-6, north - south);
 
-  const visible = candidates.filter((idx) => roads[idx].onScreen);
+  const visible = candidates.filter((idx) => roads[idx]?.onScreen);
   const pool = visible.length > 0 ? visible : candidates;
 
   const cells: number[][] = Array.from({ length: gridCols * gridRows }, () => []);
@@ -337,7 +432,6 @@ function pickSpreadRoadIndices(
   const picked: number[] = [];
   const used = new Set<number>();
 
-  // Pass 1: pick one longest/best road per occupied cell
   const cellOrder = cells
     .map((list, cellIdx) => ({ list, cellIdx }))
     .filter((entry) => entry.list.length > 0);
@@ -350,20 +444,21 @@ function pickSpreadRoadIndices(
     let addedInPass = false;
     for (const entry of cellOrder) {
       if (picked.length >= count) break;
-      const pick = entry.list[pass % entry.list.length];
-      if (pass < entry.list.length && !used.has(pick)) {
-        picked.push(pick);
-        used.add(pick);
-        addedInPass = true;
+      if (pass < entry.list.length) {
+        const pick = entry.list[pass];
+        if (!used.has(pick)) {
+          picked.push(pick);
+          used.add(pick);
+          addedInPass = true;
+        }
       }
     }
     if (!addedInPass) break;
     pass++;
   }
 
-  // Pass 2: cycle remaining pool if viewport has fewer unique segments than `count`
   let cursor = 0;
-  while (picked.length < count && pool.length > 0) {
+  while (picked.length < count && pool.length > 0 && cursor < pool.length * 2) {
     picked.push(pool[cursor % pool.length]);
     cursor++;
   }
@@ -371,24 +466,262 @@ function pickSpreadRoadIndices(
   return picked;
 }
 
+// ---------- Lightweight WebGL Shaders & Mesh Builders ----------
+
+const COLOR_VERT = `
+  uniform mat4 u_matrix;
+  attribute vec3 a_pos;
+  attribute vec4 a_color;
+  varying vec4 v_color;
+  void main() {
+    gl_Position = u_matrix * vec4(a_pos, 1.0);
+    v_color = a_color;
+  }
+`;
+
+const COLOR_FRAG = `
+  precision mediump float;
+  varying vec4 v_color;
+  void main() {
+    gl_FragColor = v_color;
+  }
+`;
+
+const SPRITE_VERT = `
+  uniform mat4 u_matrix;
+  attribute vec3 a_pos;
+  attribute vec2 a_uv;
+  varying vec2 v_uv;
+  void main() {
+    gl_Position = u_matrix * vec4(a_pos, 1.0);
+    v_uv = a_uv;
+  }
+`;
+
+const SPRITE_FRAG = `
+  precision mediump float;
+  uniform sampler2D u_tex;
+  uniform float u_alpha;
+  varying vec2 v_uv;
+  void main() {
+    vec4 tex = texture2D(u_tex, v_uv);
+    if (tex.a < 0.25) discard;
+    gl_FragColor = vec4(tex.rgb, tex.a * u_alpha);
+  }
+`;
+
+function compileShader(
+  gl: WebGLRenderingContext,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function createProgram(
+  gl: WebGLRenderingContext,
+  vertSrc: string,
+  fragSrc: string,
+): WebGLProgram | null {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  if (!vs || !fs) return null;
+  const program = gl.createProgram();
+  if (!program) return null;
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    return null;
+  }
+  return program;
+}
+
+function createCanvasTexture(
+  gl: WebGLRenderingContext,
+  source: HTMLCanvasElement,
+): WebGLTexture | null {
+  const tex = gl.createTexture();
+  if (!tex) return null;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return tex;
+}
+
+/**
+ * Appends a shaded 3D box (6 faces, or 5 skipping bottom) aligned along
+ * headingRad in Mercator space: x=mx, y=my, z=mz. Each vertex = [x,y,z,r,g,b,a].
+ */
+function pushBox(
+  out: number[],
+  cx: number,
+  cy: number,
+  mScale: number,
+  cosH: number,
+  sinH: number,
+  localCx: number,
+  localCy: number,
+  lenM: number,
+  widM: number,
+  zMinM: number,
+  zMaxM: number,
+  rgb: RGB,
+  alpha: number,
+) {
+  const hl = lenM * 0.5;
+  const hw = widM * 0.5;
+
+  const toWorld = (lx: number, ly: number, lz: number): [number, number, number] => {
+    const px = localCx + lx;
+    const py = localCy + ly;
+    return [
+      cx + (px * cosH - py * sinH) * mScale,
+      cy + (px * sinH + py * cosH) * mScale,
+      lz * mScale,
+    ];
+  };
+
+  const p0 = toWorld(-hl, -hw, zMinM);
+  const p1 = toWorld(hl, -hw, zMinM);
+  const p2 = toWorld(hl, hw, zMinM);
+  const p3 = toWorld(-hl, hw, zMinM);
+
+  const p4 = toWorld(-hl, -hw, zMaxM);
+  const p5 = toWorld(hl, -hw, zMaxM);
+  const p6 = toWorld(hl, hw, zMaxM);
+  const p7 = toWorld(-hl, hw, zMaxM);
+
+  const pushQuad = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    d: [number, number, number],
+    shade: number,
+  ) => {
+    const r = Math.min(1, rgb[0] * shade);
+    const g = Math.min(1, rgb[1] * shade);
+    const bl = Math.min(1, rgb[2] * shade);
+    out.push(
+      a[0], a[1], a[2], r, g, bl, alpha,
+      b[0], b[1], b[2], r, g, bl, alpha,
+      c[0], c[1], c[2], r, g, bl, alpha,
+      a[0], a[1], a[2], r, g, bl, alpha,
+      c[0], c[1], c[2], r, g, bl, alpha,
+      d[0], d[1], d[2], r, g, bl, alpha,
+    );
+  };
+
+  // Top (brightest sunlit)
+  pushQuad(p4, p5, p6, p7, 1.04);
+  // Front (+X)
+  pushQuad(p1, p2, p6, p5, 0.90);
+  // Back (-X)
+  pushQuad(p3, p0, p4, p7, 0.78);
+  // Side (+Y)
+  pushQuad(p2, p3, p7, p6, 0.84);
+  // Side (-Y)
+  pushQuad(p0, p1, p5, p4, 0.93);
+}
+
+function pushShadowQuad(
+  out: number[],
+  cx: number,
+  cy: number,
+  mScale: number,
+  cosH: number,
+  sinH: number,
+  lenM: number,
+  widM: number,
+  zM: number,
+  alpha: number,
+) {
+  const hl = lenM * 0.5;
+  const hw = widM * 0.5;
+  const pt = (lx: number, ly: number): [number, number, number] => [
+    cx + (lx * cosH - ly * sinH) * mScale,
+    cy + (lx * sinH + ly * cosH) * mScale,
+    zM * mScale,
+  ];
+  const a = pt(-hl, -hw);
+  const b = pt(hl, -hw);
+  const c = pt(hl, hw);
+  const d = pt(-hl, hw);
+  const r = 0.06;
+  const g = 0.09;
+  const bl = 0.16;
+  out.push(
+    a[0], a[1], a[2], r, g, bl, alpha,
+    b[0], b[1], b[2], r, g, bl, alpha,
+    c[0], c[1], c[2], r, g, bl, alpha,
+    a[0], a[1], a[2], r, g, bl, alpha,
+    c[0], c[1], c[2], r, g, bl, alpha,
+    d[0], d[1], d[2], r, g, bl, alpha,
+  );
+}
+
+function pushBillboardQuad(
+  out: number[],
+  cx: number,
+  cy: number,
+  mScale: number,
+  rightX: number,
+  rightY: number,
+  widthM: number,
+  heightM: number,
+) {
+  const hw = widthM * 0.5 * mScale;
+  const h = heightM * mScale;
+  const lx = cx - rightX * hw;
+  const ly = cy - rightY * hw;
+  const rx = cx + rightX * hw;
+  const ry = cy + rightY * hw;
+
+  // Vertex: [x, y, z, u, v]
+  out.push(
+    lx, ly, 0, 0, 1,
+    rx, ry, 0, 1, 1,
+    rx, ry, h, 1, 0,
+    lx, ly, 0, 0, 1,
+    rx, ry, h, 1, 0,
+    lx, ly, h, 0, 0,
+  );
+}
+
 export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bubbleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const countryRef = useRef<Country | null>(selectedCountry);
   countryRef.current = selectedCountry;
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!map || !canvas) return;
+    const bubbleCanvas = bubbleCanvasRef.current;
+    if (!map || !bubbleCanvas) return;
 
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const bubbleCtx = bubbleCanvas.getContext('2d');
+    if (!bubbleCtx) return;
 
-    const sprites: TreeSprites = createTreeSprites();
+    const treeSprites = createTreeSprites();
 
     let roads: RoadSegment[] = [];
     let majorRoadIndices: number[] = [];
     let walkRoadIndices: number[] = [];
-    let buildingPolys: BuildingPoly[] = [];
+    let buildings: BuildingFootprint[] = [];
     let trees: TreeEntity[] = [];
     let npcs: NpcEntity[] = [];
     let vehicles: VehicleEntity[] = [];
@@ -403,68 +736,44 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
     let lastCanvasH = 0;
     let lastScanCenterKey = '';
 
-    const resizeCanvas = () => {
-      const parent = canvas.parentElement;
+    // Cached dynamic WebGL vertex arrays (built per frame, uploaded cleanly in custom layer render)
+    const colorVerts: number[] = [];
+    const broadleafVerts: number[] = [];
+    const palmVerts: number[] = [];
+    let activeTreeAlpha = 0;
+
+    // WebGL handles owned by the MapLibre custom layer
+    let colorProgram: WebGLProgram | null = null;
+    let spriteProgram: WebGLProgram | null = null;
+    let colorBuffer: WebGLBuffer | null = null;
+    let spriteBuffer: WebGLBuffer | null = null;
+    let broadleafTex: WebGLTexture | null = null;
+    let palmTex: WebGLTexture | null = null;
+
+    const resizeBubbleCanvas = () => {
+      const parent = bubbleCanvas.parentElement;
       const w = parent ? parent.clientWidth : window.innerWidth;
       const h = parent ? parent.clientHeight : window.innerHeight;
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       if (w !== lastCanvasW || h !== lastCanvasH) {
         lastCanvasW = w;
         lastCanvasH = h;
-        canvas.width = Math.max(1, Math.round(w * dpr));
-        canvas.height = Math.max(1, Math.round(h * dpr));
-        canvas.style.width = `${w}px`;
-        canvas.style.height = `${h}px`;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bubbleCanvas.width = Math.max(1, Math.round(w * dpr));
+        bubbleCanvas.height = Math.max(1, Math.round(h * dpr));
+        bubbleCanvas.style.width = `${w}px`;
+        bubbleCanvas.style.height = `${h}px`;
+        bubbleCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
-    };
-
-    /**
-     * Computes horizontal pixels-per-meter at two screen Y rows once per frame
-     * using real map.unproject calls so every entity respects real-world meters
-     * across zoom, latitude, bearing, AND pitch perspective foreshortening.
-     */
-    const computePxPerMeterRamp = (): {
-      yTop: number;
-      yBot: number;
-      pxTop: number;
-      pxBot: number;
-      basePxPerMeter: number;
-    } => {
-      const cx = lastCanvasW * 0.5;
-      const yTop = lastCanvasH * 0.25;
-      const yBot = lastCanvasH * 0.75;
-
-      const sampleAtY = (y: number): number => {
-        const left = map.unproject([cx - 12, y]);
-        const right = map.unproject([cx + 12, y]);
-        const d = distMeters([left.lng, left.lat], [right.lng, right.lat]);
-        if (!Number.isFinite(d) || d <= 0.05) return 0;
-        return 24 / d;
-      };
-
-      const latRad = (map.getCenter().lat * Math.PI) / 180;
-      const zoom = map.getZoom();
-      // Exact MapLibre 512px Web Mercator fallback at map center
-      const fallbackPxPerM =
-        (512 * Math.pow(2, zoom)) / (40075016.686 * Math.max(0.2, Math.cos(latRad)));
-
-      const rawTop = sampleAtY(yTop);
-      const rawBot = sampleAtY(yBot);
-
-      const pxTop =
-        rawTop > 0 ? clamp(rawTop, fallbackPxPerM * 0.35, fallbackPxPerM * 2.2) : fallbackPxPerM;
-      const pxBot =
-        rawBot > 0 ? clamp(rawBot, fallbackPxPerM * 0.45, fallbackPxPerM * 2.6) : fallbackPxPerM;
-
-      return { yTop, yBot, pxTop, pxBot, basePxPerMeter: fallbackPxPerM };
     };
 
     const pickConnectedRoad = (
       currentIdx: number,
       endCoord: LngLat,
       allowedIndices: number[],
-      thresholdMeters = 18,
+      laneOffsetM: number,
+      checkBuildings: boolean,
+      marginM: number,
+      thresholdMeters = 16,
     ): { roadIdx: number; dir: 1 | -1 } | null => {
       const options: { roadIdx: number; dir: 1 | -1; d: number }[] = [];
       for (let i = 0; i < allowedIndices.length; i++) {
@@ -473,11 +782,24 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         const seg = roads[idx];
         const dStart = distMeters(endCoord, seg.coords[0]);
         if (dStart < thresholdMeters) {
-          options.push({ roadIdx: idx, dir: 1, d: dStart });
+          if (
+            !checkBuildings ||
+            !isPointInsideBuilding(
+              sampleSegmentAtDist(seg, 2.5, laneOffsetM, 1).lng,
+              sampleSegmentAtDist(seg, 2.5, laneOffsetM, 1).lat,
+              buildings,
+              marginM,
+            )
+          ) {
+            options.push({ roadIdx: idx, dir: 1, d: dStart });
+          }
         } else {
           const dEnd = distMeters(endCoord, seg.coords[seg.coords.length - 1]);
           if (dEnd < thresholdMeters) {
-            options.push({ roadIdx: idx, dir: -1, d: dEnd });
+            const pCheck = sampleSegmentAtDist(seg, Math.max(0, seg.totalDist - 2.5), laneOffsetM, -1);
+            if (!checkBuildings || !isPointInsideBuilding(pCheck.lng, pCheck.lat, buildings, marginM)) {
+              options.push({ roadIdx: idx, dir: -1, d: dEnd });
+            }
           }
         }
       }
@@ -491,13 +813,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
     const buildRoadSegments = (rawFeatures: maplibregl.MapGeoJSONFeature[]) => {
       const parsed: RoadSegment[] = [];
       const seenKeys = new Set<string>();
-      // Strictly allowed vehicle road classes (no footway, path, pedestrian, service, track)
-      const vehicleClasses = new Set([
-        'primary',
-        'secondary',
-        'tertiary',
-        'residential',
-      ]);
+      const vehicleClasses = new Set(['primary', 'secondary', 'tertiary', 'residential']);
       const walkClasses = new Set([
         'minor',
         'service',
@@ -541,7 +857,6 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           const cumDist: number[] = [0];
           let totalDist = 0;
 
-          // Keep dense curve vertices (only drop near-zero duplicate vertices < 0.2m)
           for (let i = 0; i < rawLine.length; i++) {
             const pt: LngLat = [rawLine[i][0], rawLine[i][1]];
             if (coords.length > 0) {
@@ -592,10 +907,21 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       const countryCode = countryRef.current?.code;
       const isLeft = isLeftHandTraffic(countryCode);
       const laneSign = isLeft ? -1 : 1;
+      const exactLaneOffsetM = laneSign * VEHICLE_LANE_OFFSET_M;
       const bounds = map.getBounds();
 
-      // --- Spawn 12 well-spread NPCs across viewport roads ---
-      const npcRoads = pickSpreadRoadIndices(roads, walkRoadIndices, MAX_NPCS, bounds, 4, 3);
+      // Filter road candidates so spawning strictly avoids buildings
+      const cleanVehicleRoads = majorRoadIndices.filter((idx) => {
+        const seg = roads[idx];
+        return (
+          seg &&
+          !segmentIntersectsBuildings(seg, exactLaneOffsetM, 1, buildings, 0.4)
+        );
+      });
+      const vehiclePool = cleanVehicleRoads.length > 0 ? cleanVehicleRoads : majorRoadIndices;
+
+      // --- Spawn 12 well-spread NPCs strictly outside every building polygon ---
+      const npcRoads = pickSpreadRoadIndices(roads, walkRoadIndices, MAX_NPCS * 2, bounds, 4, 3);
       const nextNpcs: NpcEntity[] = [];
 
       for (let i = 0; i < npcRoads.length && nextNpcs.length < MAX_NPCS; i++) {
@@ -604,62 +930,85 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         if (!seg) continue;
 
         const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
-        const dist = (0.15 + ((i * 0.29) % 0.7)) * seg.totalDist;
-        const sideSign = i % 2 === 0 ? 1 : -1;
-        const sideOffsetM = sideSign * (seg.roadHalfWidthM + 0.85);
-        const pos = sampleSegmentAtDist(seg, dist, sideOffsetM, dir);
+        const preferredSide = i % 2 === 0 ? 1 : -1;
+        let placed = false;
 
-        nextNpcs.push({
-          roadIdx,
-          dist,
-          dir,
-          speed: 1.15 + Math.random() * 0.45,
-          sideOffsetM,
-          shirtColor: NPC_SHIRT_COLORS[i % NPC_SHIRT_COLORS.length],
-          hairColor: i % 3 === 0 ? '#3b2416' : i % 3 === 1 ? '#1e293b' : '#5b3a24',
-          walkPhase: Math.random() * Math.PI * 2,
-          lng: pos.lng,
-          lat: pos.lat,
-        });
+        // Try multiple distances & both sidewalk sides so NPC never spawns inside a building
+        for (const frac of [0.35, 0.65, 0.2, 0.8, 0.5]) {
+          if (placed) break;
+          for (const sideSign of [preferredSide, -preferredSide]) {
+            const dist = frac * seg.totalDist;
+            const sideOffsetM = sideSign * (seg.roadHalfWidthM + 0.85);
+            const pos = sampleSegmentAtDist(seg, dist, sideOffsetM, dir);
+            if (!isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.55)) {
+              const pA = lngLatToMercator(pos.lng, pos.lat);
+              const pB = lngLatToMercator(pos.nextLng, pos.nextLat);
+              nextNpcs.push({
+                roadIdx,
+                dist,
+                dir,
+                speed: 1.15 + Math.random() * 0.45,
+                sideOffsetM,
+                shirtRgb: NPC_SHIRT_COLORS[nextNpcs.length % NPC_SHIRT_COLORS.length],
+                hairRgb: NPC_HAIR_COLORS[nextNpcs.length % NPC_HAIR_COLORS.length],
+                walkPhase: Math.random() * Math.PI * 2,
+                lng: pos.lng,
+                lat: pos.lat,
+                headingMercRad: Math.atan2(pB[1] - pA[1], pB[0] - pA[0]),
+              });
+              placed = true;
+              break;
+            }
+          }
+        }
       }
       npcs = nextNpcs;
       activeBubble = null;
       nextBubbleAt = performance.now() + 2600 + Math.random() * 2600;
 
-      // --- Spawn 10 well-spread Vehicles (8 cars + 2 motorcycles) strictly on primary/secondary/tertiary/residential ---
-      const vehRoads = pickSpreadRoadIndices(roads, majorRoadIndices, MAX_VEHICLES, bounds, 4, 3);
+      // --- Spawn 10 Vehicles (8 cars + 2 motorcycles) strictly outside buildings on exact 1.8m lane ---
+      const vehRoads = pickSpreadRoadIndices(roads, vehiclePool, MAX_VEHICLES * 2, bounds, 4, 3);
       const nextVehicles: VehicleEntity[] = [];
-      const exactLaneOffsetM = laneSign * VEHICLE_LANE_OFFSET_M;
 
       for (let i = 0; i < vehRoads.length && nextVehicles.length < MAX_VEHICLES; i++) {
-        const isMoto = i >= MAX_VEHICLES - 2; // 2 motorcycles
+        const isMoto = nextVehicles.length >= MAX_VEHICLES - 2;
         const roadIdx = vehRoads[i];
         const seg = roads[roadIdx];
         if (!seg) continue;
 
         const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
-        const dist = (0.12 + ((i * 0.23 + Math.random() * 0.14) % 0.76)) * seg.totalDist;
-        const baseSpeed = isMoto ? 10.5 + Math.random() * 2.5 : 7.5 + Math.random() * 2.5;
-        const pos = sampleSegmentAtDist(seg, dist, exactLaneOffsetM, dir);
+        let placed = false;
 
-        nextVehicles.push({
-          roadIdx,
-          dist,
-          dir,
-          baseSpeed,
-          speed: baseSpeed,
-          isMoto,
-          color: isMoto ? MOTO_COLORS[i % MOTO_COLORS.length] : CAR_COLORS[i % CAR_COLORS.length],
-          alpha: 1,
-          fadeState: 'active',
-          stuckTime: 0,
-          hasHeading: false,
-          lng: pos.lng,
-          lat: pos.lat,
-          nextLng: pos.nextLng,
-          nextLat: pos.nextLat,
-          headingRad: 0,
-        });
+        for (const frac of [0.3, 0.65, 0.15, 0.85, 0.5]) {
+          const dist = frac * seg.totalDist;
+          const pos = sampleSegmentAtDist(seg, dist, exactLaneOffsetM, dir);
+          if (!isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.6)) {
+            const pA = lngLatToMercator(pos.lng, pos.lat);
+            const pB = lngLatToMercator(pos.nextLng, pos.nextLat);
+            const baseSpeed = isMoto ? 10.5 + Math.random() * 2.5 : 7.5 + Math.random() * 2.5;
+            nextVehicles.push({
+              roadIdx,
+              dist,
+              dir,
+              baseSpeed,
+              speed: baseSpeed,
+              isMoto,
+              rgb: isMoto
+                ? MOTO_COLORS[nextVehicles.length % MOTO_COLORS.length]
+                : CAR_COLORS[nextVehicles.length % CAR_COLORS.length],
+              alpha: 1,
+              fadeState: 'active',
+              stuckTime: 0,
+              hasHeading: true,
+              lng: pos.lng,
+              lat: pos.lat,
+              headingMercRad: Math.atan2(pB[1] - pA[1], pB[0] - pA[0]),
+            });
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) continue;
       }
       vehicles = nextVehicles;
     };
@@ -674,7 +1023,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         walkRoadIndices = [];
         npcs = [];
         vehicles = [];
-        buildingPolys = [];
+        buildings = [];
         activeBubble = null;
         return;
       }
@@ -694,10 +1043,11 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       }
 
       const roadFeats: maplibregl.MapGeoJSONFeature[] = [];
-      const bPolys: BuildingPoly[] = [];
+      const foundBuildings: BuildingFootprint[] = [];
       const foundTrees: TreeEntity[] = [];
       const parkPolys: number[][][] = [];
       const seenTreeKeys = new Set<string>();
+      const seenBuildingKeys = new Set<string>();
 
       const greenClasses = new Set([
         'wood',
@@ -723,21 +1073,25 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           continue;
         }
 
-        if (sourceLayer === 'building' && bPolys.length < 350 && feat.geometry) {
-          const outerRing =
+        if (sourceLayer === 'building' && foundBuildings.length < MAX_BUILDING_POLYS && feat.geometry) {
+          const polyList: number[][][][] =
             feat.geometry.type === 'Polygon'
-              ? feat.geometry.coordinates[0]
+              ? [feat.geometry.coordinates]
               : feat.geometry.type === 'MultiPolygon'
-                ? feat.geometry.coordinates[0]?.[0]
-                : null;
-          if (outerRing) {
-            const poly = getBuildingPoly(outerRing);
-            if (poly) bPolys.push(poly);
+                ? feat.geometry.coordinates
+                : [];
+          for (const rings of polyList) {
+            if (foundBuildings.length >= MAX_BUILDING_POLYS) break;
+            const fp = buildFootprint(rings);
+            if (!fp) continue;
+            const bKey = `${fp.minLng.toFixed(5)},${fp.minLat.toFixed(5)},${fp.maxLng.toFixed(5)}`;
+            if (seenBuildingKeys.has(bKey)) continue;
+            seenBuildingKeys.add(bKey);
+            foundBuildings.push(fp);
           }
           continue;
         }
 
-        // Direct natural=tree point features if available
         if (
           feat.geometry?.type === 'Point' &&
           (props.natural === 'tree' || props.class === 'tree' || props.subclass === 'tree') &&
@@ -757,12 +1111,9 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           continue;
         }
 
-        // Park / wood / forest / grass polygons for green-space tree placement
         if (
           parkPolys.length < 60 &&
-          (sourceLayer === 'park' ||
-            sourceLayer === 'landcover' ||
-            sourceLayer === 'landuse') &&
+          (sourceLayer === 'park' || sourceLayer === 'landcover' || sourceLayer === 'landuse') &&
           feat.geometry
         ) {
           const cls = String(props.class || '');
@@ -782,18 +1133,28 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         }
       }
 
-      buildingPolys = bPolys;
+      buildings = foundBuildings;
       buildRoadSegments(roadFeats);
+
+      // Re-validate any natural=tree point features strictly against building footprints & roads
+      const verifiedTrees: TreeEntity[] = [];
+      for (const t of foundTrees) {
+        if (!isPointInsideBuilding(t.lng, t.lat, buildings, 1.0) && !isPointOnAnyRoad(t.lng, t.lat, roads, 0.9)) {
+          verifiedTrees.push(t);
+        }
+      }
+      foundTrees.length = 0;
+      foundTrees.push(...verifiedTrees);
 
       const bounds = map.getBounds();
 
       const tryAddTree = (lng: number, lat: number, minGapM = 12): boolean => {
         if (foundTrees.length >= MAX_TREES) return false;
         if (!bounds.contains([lng, lat])) return false;
-        if (isPointInsideAnyBuildingPoly(lng, lat, buildingPolys)) return false;
-        if (isPointOnAnyRoad(lng, lat, roads, 0.9)) return false;
+        // STRICT: never inside any building polygon (1.2m wall buffer) and never on road asphalt
+        if (isPointInsideBuilding(lng, lat, buildings, 1.2)) return false;
+        if (isPointOnAnyRoad(lng, lat, roads, 1.0)) return false;
 
-        // Avoid stacking two trees right on top of each other
         for (let k = 0; k < foundTrees.length; k++) {
           if (distMeters([lng, lat], [foundTrees[k].lng, foundTrees[k].lat]) < minGapM) {
             return false;
@@ -813,16 +1174,16 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         return true;
       };
 
-      // Pass 1: Spread trees inside real green polygons (parks, forests, grass)
+      // Pass 1: Real green areas (parks, forests, grass, yards)
       for (let p = 0; p < parkPolys.length && foundTrees.length < MAX_TREES; p++) {
         const ring = parkPolys[p];
-        const poly = getBuildingPoly(ring);
-        if (!poly) continue;
+        const fp = buildFootprint([ring]);
+        if (!fp) continue;
 
-        const minLng = Math.max(poly.minLng, bounds.getWest());
-        const maxLng = Math.min(poly.maxLng, bounds.getEast());
-        const minLat = Math.max(poly.minLat, bounds.getSouth());
-        const maxLat = Math.min(poly.maxLat, bounds.getNorth());
+        const minLng = Math.max(fp.minLng, bounds.getWest());
+        const maxLng = Math.min(fp.maxLng, bounds.getEast());
+        const minLat = Math.max(fp.minLat, bounds.getSouth());
+        const maxLat = Math.min(fp.maxLat, bounds.getNorth());
         if (maxLng <= minLng || maxLat <= minLat) continue;
 
         const areaW = distMeters([minLng, minLat], [maxLng, minLat]);
@@ -845,8 +1206,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         }
       }
 
-      // Pass 2: Distribute street-side trees along roads so viewport reaches 40–80 trees
-      // (strictly outside road asphalt and outside buildings!)
+      // Pass 2: Roadside trees outside asphalt & outside building footprints
       const streetCandidates = walkRoadIndices.length > 0 ? walkRoadIndices : majorRoadIndices;
       if (streetCandidates.length > 0 && foundTrees.length < MAX_TREES) {
         const target = Math.min(MAX_TREES, Math.max(MIN_TARGET_TREES, 62));
@@ -854,8 +1214,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           for (let i = 0; i < streetCandidates.length && foundTrees.length < target; i++) {
             const seg = roads[streetCandidates[i]];
             if (!seg || !seg.onScreen) continue;
-            const frac = 0.2 + pass * 0.3;
-            const dist = seg.totalDist * frac;
+            const dist = seg.totalDist * (0.2 + pass * 0.3);
             if (dist > seg.totalDist - 4) continue;
             const side = (i + pass) % 2 === 0 ? 1 : -1;
             const offsetM = side * (seg.roadHalfWidthM + 2.4 + (pass % 2) * 0.6);
@@ -865,17 +1224,17 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         }
       }
 
-      // Pass 3: If dense neighborhood still under 40, place remaining trees in open gaps
+      // Pass 3: Safe open-space yards/gaps if still under 40
       if (foundTrees.length < MIN_TARGET_TREES) {
         const west = bounds.getWest();
         const east = bounds.getEast();
         const south = bounds.getSouth();
         const north = bounds.getNorth();
-        for (let attempt = 0; attempt < 240 && foundTrees.length < MIN_TARGET_TREES; attempt++) {
+        for (let attempt = 0; attempt < 300 && foundTrees.length < MIN_TARGET_TREES; attempt++) {
           const u = hashCoord(attempt * 1.37, center.lng * 10);
           const v = hashCoord(attempt * 2.13, center.lat * 10);
-          const lng = west + (east - west) * (0.08 + u * 0.84);
-          const lat = south + (north - south) * (0.08 + v * 0.84);
+          const lng = west + (east - west) * (0.06 + u * 0.88);
+          const lat = south + (north - south) * (0.06 + v * 0.88);
           tryAddTree(lng, lat, 12);
         }
       }
@@ -892,25 +1251,117 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       }, 220);
     };
 
+    const respawnNpc = (npc: NpcEntity) => {
+      const visible = walkRoadIndices.filter((idx) => roads[idx]?.onScreen);
+      const pool = visible.length > 0 ? visible : walkRoadIndices;
+      for (let attempt = 0; attempt < 18 && pool.length > 0; attempt++) {
+        const roadIdx = pool[Math.floor(Math.random() * pool.length)];
+        const seg = roads[roadIdx];
+        if (!seg) continue;
+        const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+        const dist = (0.15 + Math.random() * 0.7) * seg.totalDist;
+        const sideOffsetM = (Math.random() < 0.5 ? 1 : -1) * (seg.roadHalfWidthM + 0.85);
+        const pos = sampleSegmentAtDist(seg, dist, sideOffsetM, dir);
+        if (!isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.55)) {
+          npc.roadIdx = roadIdx;
+          npc.dist = dist;
+          npc.dir = dir;
+          npc.sideOffsetM = sideOffsetM;
+          npc.lng = pos.lng;
+          npc.lat = pos.lat;
+          return;
+        }
+      }
+    };
+
+    const respawnVehicle = (v: VehicleEntity, exactLaneOffsetM: number) => {
+      const visible = majorRoadIndices.filter((idx) => roads[idx]?.onScreen);
+      const pool = visible.length > 0 ? visible : majorRoadIndices;
+      if (pool.length === 0) return;
+
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const nextIdx = pool[Math.floor(Math.random() * pool.length)];
+        const nextSeg = roads[nextIdx];
+        if (!nextSeg) continue;
+        const nextDir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+        const dist = nextDir === 1 ? 2.0 : Math.max(2.0, nextSeg.totalDist - 2.0);
+        const pos = sampleSegmentAtDist(nextSeg, dist, exactLaneOffsetM, nextDir);
+        const ahead = sampleSegmentAtDist(
+          nextSeg,
+          clamp(dist + nextDir * 6, 0, nextSeg.totalDist),
+          exactLaneOffsetM,
+          nextDir,
+        );
+        if (
+          !isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.5) &&
+          !isPointInsideBuilding(ahead.lng, ahead.lat, buildings, 0.4)
+        ) {
+          v.roadIdx = nextIdx;
+          v.dir = nextDir;
+          v.dist = dist;
+          v.speed = v.baseSpeed * 0.85;
+          v.alpha = 0;
+          v.fadeState = 'in';
+          v.stuckTime = 0;
+          v.hasHeading = false;
+          return;
+        }
+      }
+    };
+
     const updateSimulation = (now: number, dt: number, zoom: number) => {
       const countryCode = countryRef.current?.code;
       const isLeft = isLeftHandTraffic(countryCode);
       const laneSign = isLeft ? -1 : 1;
+      const exactLaneOffsetM = laneSign * VEHICLE_LANE_OFFSET_M;
 
-      // Update NPCs (visible zoom >= 16)
+      // Update NPCs (zoom >= 16) — turn around or respawn before intersecting any building
       if (zoom >= MIN_NPC_ZOOM - 0.15 && npcs.length > 0) {
         for (let i = 0; i < npcs.length; i++) {
           const npc = npcs[i];
           const seg = roads[npc.roadIdx];
-          if (!seg) continue;
+          if (!seg) {
+            respawnNpc(npc);
+            continue;
+          }
 
-          npc.dist += npc.speed * npc.dir * dt;
+          const nextDist = npc.dist + npc.speed * npc.dir * dt;
+          const aheadDist = clamp(nextDist + npc.dir * 2.2, 0, seg.totalDist);
+          const aheadPos = sampleSegmentAtDist(seg, aheadDist, npc.sideOffsetM, npc.dir);
+
+          if (isPointInsideBuilding(aheadPos.lng, aheadPos.lat, buildings, 0.45)) {
+            // Check opposite direction on same sidewalk
+            const oppositeDir: 1 | -1 = npc.dir === 1 ? -1 : 1;
+            const oppPos = sampleSegmentAtDist(
+              seg,
+              clamp(npc.dist + oppositeDir * 2.2, 0, seg.totalDist),
+              npc.sideOffsetM,
+              oppositeDir,
+            );
+            if (!isPointInsideBuilding(oppPos.lng, oppPos.lat, buildings, 0.45)) {
+              npc.dir = oppositeDir;
+            } else {
+              respawnNpc(npc);
+              continue;
+            }
+          } else {
+            npc.dist = nextDist;
+          }
+
           npc.walkPhase += dt * 7.5;
 
           if (npc.dist >= seg.totalDist || npc.dist <= 0) {
             const endCoord =
               npc.dist >= seg.totalDist ? seg.coords[seg.coords.length - 1] : seg.coords[0];
-            const turn = pickConnectedRoad(npc.roadIdx, endCoord, walkRoadIndices);
+            const turn = pickConnectedRoad(
+              npc.roadIdx,
+              endCoord,
+              walkRoadIndices,
+              npc.sideOffsetM,
+              true,
+              0.5,
+              18,
+            );
             if (turn) {
               npc.roadIdx = turn.roadIdx;
               npc.dir = turn.dir;
@@ -922,12 +1373,21 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           }
 
           const activeSeg = roads[npc.roadIdx];
+          if (!activeSeg) continue;
           const pos = sampleSegmentAtDist(activeSeg, npc.dist, npc.sideOffsetM, npc.dir);
+          if (isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.35)) {
+            respawnNpc(npc);
+            continue;
+          }
           npc.lng = pos.lng;
           npc.lat = pos.lat;
+
+          const pA = lngLatToMercator(pos.lng, pos.lat);
+          const pB = lngLatToMercator(pos.nextLng, pos.nextLat);
+          npc.headingMercRad = Math.atan2(pB[1] - pA[1], pB[0] - pA[0]);
         }
 
-        // Schedule 1 random NPC chat bubble every 6–10 seconds lasting 4 seconds
+        // Schedule 1 random NPC speech bubble every 6–10s lasting 4s
         if (activeBubble && now >= activeBubble.expiresAt) {
           activeBubble = null;
           nextBubbleAt = now + 6000 + Math.random() * 4000;
@@ -947,33 +1407,13 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         activeBubble = null;
       }
 
-      // Update Vehicles (visible zoom >= 15.5) — exact polyline interpolation, 1.8m lane offset, fade respawn on dead-end
+      // Update Vehicles (zoom >= 15.5) — fade out before entering ANY building polygon or dead-end
       if (zoom >= MIN_VEHICLE_ZOOM - 0.15 && vehicles.length > 0) {
-        const exactLaneOffsetM = laneSign * VEHICLE_LANE_OFFSET_M;
-
-        const respawnVehicle = (v: VehicleEntity) => {
-          const visible = majorRoadIndices.filter((idx) => roads[idx]?.onScreen);
-          const pool = visible.length > 0 ? visible : majorRoadIndices;
-          if (pool.length === 0) return;
-          const nextIdx = pool[Math.floor(Math.random() * pool.length)];
-          const nextSeg = roads[nextIdx];
-          if (!nextSeg) return;
-          const nextDir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
-          v.roadIdx = nextIdx;
-          v.dir = nextDir;
-          v.dist = nextDir === 1 ? 1.5 : Math.max(1.5, nextSeg.totalDist - 1.5);
-          v.speed = v.baseSpeed * 0.85;
-          v.alpha = 0;
-          v.fadeState = 'in';
-          v.stuckTime = 0;
-          v.hasHeading = false;
-        };
-
         for (let i = 0; i < vehicles.length; i++) {
           const v = vehicles[i];
           const seg = roads[v.roadIdx];
           if (!seg) {
-            respawnVehicle(v);
+            respawnVehicle(v, exactLaneOffsetM);
             continue;
           }
 
@@ -981,56 +1421,85 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
             v.alpha = Math.min(1, v.alpha + dt * 2.4);
             if (v.alpha >= 1) v.fadeState = 'active';
           } else if (v.fadeState === 'out') {
-            v.alpha = Math.max(0, v.alpha - dt * 2.5);
-            v.speed = Math.max(0, v.speed - dt * 8);
+            v.alpha = Math.max(0, v.alpha - dt * 3.0);
+            v.speed = Math.max(0, v.speed - dt * 10);
             if (v.alpha <= 0.01) {
-              respawnVehicle(v);
+              respawnVehicle(v, exactLaneOffsetM);
               continue;
             }
           }
 
           if (v.fadeState !== 'out') {
-            // Check spacing ahead in exact same road & direction
-            let blocked = false;
-            for (let j = 0; j < vehicles.length; j++) {
-              if (i === j) continue;
-              const other = vehicles[j];
-              if (other.fadeState === 'out') continue;
-              if (other.roadIdx === v.roadIdx && other.dir === v.dir) {
-                const gap = (other.dist - v.dist) * v.dir;
-                if (gap > 0 && gap < (v.isMoto ? 6 : 9)) {
-                  blocked = true;
-                  break;
+            // Check lookahead points for building intersection so vehicle NEVER climbs roofs or enters walls
+            const curPos = sampleSegmentAtDist(seg, v.dist, exactLaneOffsetM, v.dir);
+            const ahead4 = sampleSegmentAtDist(
+              seg,
+              clamp(v.dist + v.dir * 4.0, 0, seg.totalDist),
+              exactLaneOffsetM,
+              v.dir,
+            );
+            const ahead8 = sampleSegmentAtDist(
+              seg,
+              clamp(v.dist + v.dir * 8.0, 0, seg.totalDist),
+              exactLaneOffsetM,
+              v.dir,
+            );
+            if (
+              isPointInsideBuilding(curPos.lng, curPos.lat, buildings, 0.25) ||
+              isPointInsideBuilding(ahead4.lng, ahead4.lat, buildings, 0.25) ||
+              isPointInsideBuilding(ahead8.lng, ahead8.lat, buildings, 0.2)
+            ) {
+              v.fadeState = 'out';
+            } else {
+              // Spacing ahead in exact same lane
+              let blocked = false;
+              for (let j = 0; j < vehicles.length; j++) {
+                if (i === j) continue;
+                const other = vehicles[j];
+                if (other.fadeState === 'out') continue;
+                if (other.roadIdx === v.roadIdx && other.dir === v.dir) {
+                  const gap = (other.dist - v.dist) * v.dir;
+                  if (gap > 0 && gap < (v.isMoto ? 6 : 9)) {
+                    blocked = true;
+                    break;
+                  }
                 }
               }
-            }
 
-            if (blocked) {
-              v.stuckTime += dt;
-              if (v.stuckTime > 1.6) {
-                blocked = false;
+              if (blocked) {
+                v.stuckTime += dt;
+                if (v.stuckTime > 1.6) {
+                  blocked = false;
+                  v.stuckTime = 0;
+                }
+              } else {
                 v.stuckTime = 0;
               }
-            } else {
-              v.stuckTime = 0;
-            }
 
-            const targetSpeed = blocked ? 0 : v.baseSpeed;
-            v.speed += (targetSpeed - v.speed) * Math.min(1, dt * 4.5);
-            v.dist += v.speed * v.dir * dt;
+              const targetSpeed = blocked ? 0 : v.baseSpeed;
+              v.speed += (targetSpeed - v.speed) * Math.min(1, dt * 4.5);
+              v.dist += v.speed * v.dir * dt;
 
-            if (v.dist >= seg.totalDist || v.dist <= 0) {
-              const endCoord =
-                v.dist >= seg.totalDist ? seg.coords[seg.coords.length - 1] : seg.coords[0];
-              const turn = pickConnectedRoad(v.roadIdx, endCoord, majorRoadIndices, 14);
-              if (turn) {
-                v.roadIdx = turn.roadIdx;
-                v.dir = turn.dir;
-                v.dist = turn.dir === 1 ? 0.5 : Math.max(0.5, roads[turn.roadIdx].totalDist - 0.5);
-              } else {
-                // Dead-end: fade out cleanly and respawn on another visible road (never reverse across grass)
-                v.dist = clamp(v.dist, 0.2, seg.totalDist - 0.2);
-                v.fadeState = 'out';
+              if (v.dist >= seg.totalDist || v.dist <= 0) {
+                const endCoord =
+                  v.dist >= seg.totalDist ? seg.coords[seg.coords.length - 1] : seg.coords[0];
+                const turn = pickConnectedRoad(
+                  v.roadIdx,
+                  endCoord,
+                  majorRoadIndices,
+                  exactLaneOffsetM,
+                  true,
+                  0.4,
+                  14,
+                );
+                if (turn) {
+                  v.roadIdx = turn.roadIdx;
+                  v.dir = turn.dir;
+                  v.dist = turn.dir === 1 ? 0.5 : Math.max(0.5, roads[turn.roadIdx].totalDist - 0.5);
+                } else {
+                  v.dist = clamp(v.dist, 0.2, seg.totalDist - 0.2);
+                  v.fadeState = 'out';
+                }
               }
             }
           }
@@ -1038,7 +1507,6 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
           const activeSeg = roads[v.roadIdx];
           if (!activeSeg) continue;
           const pos = sampleSegmentAtDist(activeSeg, v.dist, exactLaneOffsetM, v.dir);
-          // Smooth lookahead along the actual polyline curve for realistic corner turning
           const aheadDist = clamp(v.dist + v.dir * 3.5, 0, activeSeg.totalDist);
           const aheadPos =
             Math.abs(aheadDist - v.dist) >= 0.6
@@ -1047,201 +1515,148 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
 
           v.lng = pos.lng;
           v.lat = pos.lat;
-          v.nextLng = aheadPos.lng;
-          v.nextLat = aheadPos.lat;
 
-          const pA = map.project([pos.lng, pos.lat]);
-          const pB = map.project([aheadPos.lng, aheadPos.lat]);
-          const targetHeading = Math.atan2(pB.y - pA.y, pB.x - pA.x);
+          const pA = lngLatToMercator(pos.lng, pos.lat);
+          const pB = lngLatToMercator(aheadPos.lng, aheadPos.lat);
+          const targetHeading = Math.atan2(pB[1] - pA[1], pB[0] - pA[0]);
 
           if (!v.hasHeading) {
-            v.headingRad = targetHeading;
+            v.headingMercRad = targetHeading;
             v.hasHeading = true;
           } else {
-            // Shortest angular difference interpolation for smooth bends
-            let delta = targetHeading - v.headingRad;
+            let delta = targetHeading - v.headingMercRad;
             while (delta > Math.PI) delta -= Math.PI * 2;
             while (delta < -Math.PI) delta += Math.PI * 2;
-            v.headingRad += delta * Math.min(1, dt * 9);
+            v.headingMercRad += delta * Math.min(1, dt * 9);
           }
         }
       }
     };
 
-    const drawVehicle = (
-      x: number,
-      y: number,
-      headingRad: number,
-      pxPerMeter: number,
-      isMoto: boolean,
-      color: string,
-    ) => {
-      const lengthPx = (isMoto ? MOTO_LENGTH_M : CAR_LENGTH_M) * pxPerMeter;
-      const widthPx = (isMoto ? MOTO_WIDTH_M : CAR_WIDTH_M) * pxPerMeter;
-      if (lengthPx < 1.5) return;
+    const rebuildMeshes = (zoom: number) => {
+      colorVerts.length = 0;
+      broadleafVerts.length = 0;
+      palmVerts.length = 0;
 
-      const halfL = lengthPx / 2;
-      const halfW = widthPx / 2;
-      const radius = Math.max(0.6, widthPx * 0.28);
+      const treeAlpha = smoothstep(MIN_TREE_ZOOM - 0.15, MIN_TREE_ZOOM + 0.25, zoom);
+      const vehicleAlpha = smoothstep(MIN_VEHICLE_ZOOM - 0.15, MIN_VEHICLE_ZOOM + 0.2, zoom);
+      const npcAlpha = smoothstep(MIN_NPC_ZOOM - 0.15, MIN_NPC_ZOOM + 0.2, zoom);
+      activeTreeAlpha = treeAlpha;
 
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(headingRad);
+      // Horizontal right vector facing the camera (bearing rotation) for 3D tree billboards
+      const bearingRad = (map.getBearing() * Math.PI) / 180;
+      const rightX = Math.cos(bearingRad);
+      const rightY = Math.sin(bearingRad);
 
-      if (isMoto) {
-        // Tight shadow strictly inside bike footprint
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(0, widthPx * 0.22, halfL * 0.92, halfW * 0.92, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Slim bike body
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.roundRect(-halfL, -halfW * 0.65, lengthPx, widthPx * 1.3 * 0.65, radius);
-        ctx.fill();
-
-        // Tiny wheels
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(-halfL * 1.02, -widthPx * 0.18, lengthPx * 0.26, widthPx * 0.36);
-        ctx.fillRect(halfL * 0.45, -widthPx * 0.18, lengthPx * 0.26, widthPx * 0.36);
-
-        // Rider helmet (proportional ~0.3m diameter)
-        ctx.fillStyle = '#f8fafc';
-        ctx.beginPath();
-        ctx.arc(-lengthPx * 0.05, 0, Math.max(0.8, 0.22 * pxPerMeter), 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        // Tight shadow matching car body footprint
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
-        ctx.beginPath();
-        ctx.roundRect(-halfL, -halfW + Math.max(0.6, 0.18 * pxPerMeter), lengthPx, widthPx, radius);
-        ctx.fill();
-
-        // Rounded car body (exact 4.2m × 1.8m)
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.roundRect(-halfL, -halfW, lengthPx, widthPx, radius);
-        ctx.fill();
-
-        if (lengthPx >= 4) {
-          ctx.strokeStyle = 'rgba(15, 23, 42, 0.2)';
-          ctx.lineWidth = Math.max(0.4, 0.08 * pxPerMeter);
-          ctx.stroke();
-
-          // Tinted windshield / cabin band
-          const cabinL = lengthPx * 0.54;
-          const cabinW = widthPx * 0.8;
-          ctx.fillStyle = '#334155';
-          ctx.beginPath();
-          ctx.roundRect(-cabinL * 0.52, -cabinW / 2, cabinL, cabinW, Math.max(0.5, widthPx * 0.14));
-          ctx.fill();
-
-          // Bright roof panel
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
-          ctx.beginPath();
-          ctx.roundRect(
-            -cabinL * 0.36,
-            -cabinW * 0.38,
-            cabinL * 0.62,
-            cabinW * 0.76,
-            Math.max(0.4, widthPx * 0.1),
+      // Trees (real-world 6m broadleaf / 8m palm, anchored at z=0 in Mercator space)
+      if (treeAlpha > 0.01 && trees.length > 0) {
+        for (let i = 0; i < trees.length; i++) {
+          const t = trees[i];
+          const [mx, my] = lngLatToMercator(t.lng, t.lat);
+          const mScale = mercatorScalePerMeter(t.lat);
+          const hM = (t.isPalm ? TREE_PALM_HEIGHT_M : TREE_BROADLEAF_HEIGHT_M) * t.scaleVar;
+          const aspect = t.isPalm ? 64 / 88 : 64 / 80;
+          const wM = hM * aspect;
+          pushBillboardQuad(
+            t.isPalm ? palmVerts : broadleafVerts,
+            mx,
+            my,
+            mScale,
+            rightX,
+            rightY,
+            wM,
+            hM,
           );
-          ctx.fill();
-
-          // Crisp headlights
-          ctx.fillStyle = '#fef08a';
-          ctx.fillRect(halfL - lengthPx * 0.07, -halfW * 0.78, lengthPx * 0.07, widthPx * 0.24);
-          ctx.fillRect(halfL - lengthPx * 0.07, halfW * 0.54, lengthPx * 0.07, widthPx * 0.24);
-
-          // Taillights
-          ctx.fillStyle = '#f43f5e';
-          ctx.fillRect(-halfL, -halfW * 0.78, lengthPx * 0.06, widthPx * 0.22);
-          ctx.fillRect(-halfL, halfW * 0.56, lengthPx * 0.06, widthPx * 0.22);
         }
       }
 
-      ctx.restore();
-    };
+      // Vehicles (3D boxes sitting strictly on ground z = 0..1.55m, depth-tested against buildings!)
+      if (vehicleAlpha > 0.01 && vehicles.length > 0) {
+        for (let i = 0; i < vehicles.length; i++) {
+          const v = vehicles[i];
+          const alpha = vehicleAlpha * v.alpha;
+          if (alpha <= 0.01) continue;
 
-    const drawNpc = (
-      x: number,
-      y: number,
-      pxPerMeter: number,
-      walkPhase: number,
-      shirtColor: string,
-      hairColor: string,
-    ) => {
-      // Visual height = 1.7m * 1.4 = 2.38m for crisp readability at zoom 18-19 (still smaller than houses)
-      const h = NPC_HEIGHT_M * NPC_VISUAL_SCALE * pxPerMeter;
-      if (h < 1.2) return;
+          const [mx, my] = lngLatToMercator(v.lng, v.lat);
+          const mScale = mercatorScalePerMeter(v.lat);
+          const cosH = Math.cos(v.headingMercRad);
+          const sinH = Math.sin(v.headingMercRad);
 
-      const bodyW = h * 0.34;
-      const bob = Math.abs(Math.sin(walkPhase)) * h * 0.06;
-      const stride = Math.sin(walkPhase) * h * 0.1;
+          if (v.isMoto) {
+            // Tight ground shadow
+            pushShadowQuad(colorVerts, mx, my, mScale, cosH, sinH, MOTO_LENGTH_M, MOTO_WIDTH_M * 0.88, 0.04, 0.24 * alpha);
+            // Slim bike body
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, MOTO_LENGTH_M, MOTO_WIDTH_M * 0.56, 0.08, 0.72, v.rgb, alpha);
+            // Rider torso
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.1, 0, 0.5, 0.48, 0.72, 1.32, [0.18, 0.24, 0.34], alpha);
+            // Helmet
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.05, 0, 0.36, 0.36, 1.32, 1.66, [0.97, 0.98, 1.0], alpha);
+          } else {
+            // Tight ground contact shadow
+            pushShadowQuad(colorVerts, mx, my, mScale, cosH, sinH, CAR_LENGTH_M, CAR_WIDTH_M, 0.04, 0.24 * alpha);
+            // Lower car body (4.2m × 1.8m)
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, CAR_LENGTH_M, CAR_WIDTH_M, 0.12, 0.86, v.rgb, alpha);
+            // Dark tinted windshield / cabin frame
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.18, 0, 2.25, 1.54, 0.86, 1.42, [0.20, 0.27, 0.36], alpha);
+            // Bright cabin roof
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -0.22, 0, 1.55, 1.42, 1.42, 1.54, [0.96, 0.97, 0.99], alpha);
+            // Front headlights
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, CAR_LENGTH_M * 0.5, -0.58, 0.16, 0.34, 0.45, 0.68, [1.0, 0.94, 0.55], alpha);
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, CAR_LENGTH_M * 0.5, 0.58, 0.16, 0.34, 0.45, 0.68, [1.0, 0.94, 0.55], alpha);
+            // Rear taillights
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -CAR_LENGTH_M * 0.5, -0.58, 0.14, 0.34, 0.48, 0.68, [0.95, 0.25, 0.37], alpha);
+            pushBox(colorVerts, mx, my, mScale, cosH, sinH, -CAR_LENGTH_M * 0.5, 0.58, 0.14, 0.34, 0.48, 0.68, [0.95, 0.25, 0.37], alpha);
+          }
+        }
+      }
 
-      ctx.save();
-      ctx.translate(x, y);
+      // NPCs (3D stylized walking pedestrians, 1.7m * 1.4 = 2.38m height, depth-tested against buildings!)
+      if (npcAlpha > 0.01 && npcs.length > 0) {
+        for (let i = 0; i < npcs.length; i++) {
+          const n = npcs[i];
+          const [mx, my] = lngLatToMercator(n.lng, n.lat);
+          const mScale = mercatorScalePerMeter(n.lat);
+          const cosH = Math.cos(n.headingMercRad);
+          const sinH = Math.sin(n.headingMercRad);
 
-      // Tight contact shadow directly under feet (never wider than shoulders)
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
-      ctx.beginPath();
-      ctx.ellipse(0, 0, bodyW * 0.55, Math.max(0.5, bodyW * 0.2), 0, 0, Math.PI * 2);
-      ctx.fill();
+          const h = NPC_HEIGHT_M * NPC_VISUAL_SCALE; // 2.38m visual height
+          const swing = Math.sin(n.walkPhase) * 0.18;
+          const bob = Math.abs(Math.sin(n.walkPhase)) * 0.08;
 
-      // Tiny walking legs touching y = 0
-      ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = Math.max(0.6, h * 0.1);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-bodyW * 0.22, -h * 0.34);
-      ctx.lineTo(-bodyW * 0.22 - stride * 0.45, 0);
-      ctx.moveTo(bodyW * 0.22, -h * 0.34);
-      ctx.lineTo(bodyW * 0.22 + stride * 0.45, 0);
-      ctx.stroke();
-
-      // Torso / shirt
-      ctx.fillStyle = shirtColor;
-      ctx.beginPath();
-      ctx.roundRect(-bodyW / 2, -h * 0.72 - bob, bodyW, h * 0.42, bodyW * 0.32);
-      ctx.fill();
-
-      // Head
-      const headR = h * 0.15;
-      const headY = -h * 0.85 - bob;
-      ctx.fillStyle = '#f8d5b8';
-      ctx.beginPath();
-      ctx.arc(0, headY, headR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Hair cap
-      ctx.fillStyle = hairColor;
-      ctx.beginPath();
-      ctx.arc(0, headY - headR * 0.15, headR * 0.98, Math.PI, Math.PI * 2);
-      ctx.fill();
-
-      ctx.restore();
+          // Tight shadow directly under feet
+          pushShadowQuad(colorVerts, mx, my, mScale, cosH, sinH, 0.65, 0.55, 0.03, 0.24 * npcAlpha);
+          // Left & right walking legs
+          pushBox(colorVerts, mx, my, mScale, cosH, sinH, swing, -0.14, 0.24, 0.22, 0.0, h * 0.38, [0.16, 0.22, 0.30], npcAlpha);
+          pushBox(colorVerts, mx, my, mScale, cosH, sinH, -swing, 0.14, 0.24, 0.22, 0.0, h * 0.38, [0.16, 0.22, 0.30], npcAlpha);
+          // Shirt torso
+          pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, 0.42, 0.62, h * 0.38 + bob, h * 0.72 + bob, n.shirtRgb, npcAlpha);
+          // Skin head
+          pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, 0.42, 0.42, h * 0.72 + bob, h * 0.91 + bob, [0.97, 0.84, 0.72], npcAlpha);
+          // Hair cap
+          pushBox(colorVerts, mx, my, mScale, cosH, sinH, 0, 0, 0.44, 0.44, h * 0.91 + bob, h + bob, n.hairRgb, npcAlpha);
+        }
+      }
     };
 
     const drawSpeechBubble = (x: number, y: number, phrase: NpcPhrase, alpha: number) => {
-      ctx.save();
-      ctx.globalAlpha = alpha;
+      bubbleCtx.save();
+      bubbleCtx.globalAlpha = alpha;
 
       const maxBubbleW = Math.min(220, lastCanvasW - 36);
       const padX = 11;
       const padY = 8;
 
-      ctx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
-      const localLines = wrapTextLines(ctx, phrase.local, maxBubbleW - padX * 2, 2);
+      bubbleCtx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
+      const localLines = wrapTextLines(bubbleCtx, phrase.local, maxBubbleW - padX * 2, 2);
 
-      ctx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
-      const enLines = wrapTextLines(ctx, phrase.en, maxBubbleW - padX * 2, 2);
+      bubbleCtx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
+      const enLines = wrapTextLines(bubbleCtx, phrase.en, maxBubbleW - padX * 2, 2);
 
       let widest = 0;
-      ctx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
-      for (const l of localLines) widest = Math.max(widest, ctx.measureText(l).width);
-      ctx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
-      for (const l of enLines) widest = Math.max(widest, ctx.measureText(l).width);
+      bubbleCtx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
+      for (const l of localLines) widest = Math.max(widest, bubbleCtx.measureText(l).width);
+      bubbleCtx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
+      for (const l of enLines) widest = Math.max(widest, bubbleCtx.measureText(l).width);
 
       const boxW = Math.min(maxBubbleW, Math.max(96, widest + padX * 2));
       const boxH = padY * 2 + localLines.length * 14 + enLines.length * 12 + 3;
@@ -1249,52 +1664,182 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       const bx = clamp(x - boxW / 2, 8, lastCanvasW - boxW - 8);
       const by = clamp(y - boxH - 10, 62, lastCanvasH - boxH - 104);
 
-      // Shadow + crisp white card
-      ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-      ctx.shadowBlur = 12;
-      ctx.shadowOffsetY = 4;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
-      ctx.beginPath();
-      ctx.roundRect(bx, by, boxW, boxH, 12);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
+      bubbleCtx.shadowColor = 'rgba(15, 23, 42, 0.16)';
+      bubbleCtx.shadowBlur = 12;
+      bubbleCtx.shadowOffsetY = 4;
+      bubbleCtx.fillStyle = 'rgba(255, 255, 255, 0.97)';
+      bubbleCtx.beginPath();
+      bubbleCtx.roundRect(bx, by, boxW, boxH, 12);
+      bubbleCtx.fill();
+      bubbleCtx.shadowBlur = 0;
+      bubbleCtx.shadowOffsetY = 0;
 
-      ctx.strokeStyle = 'rgba(13, 148, 136, 0.35)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      bubbleCtx.strokeStyle = 'rgba(13, 148, 136, 0.35)';
+      bubbleCtx.lineWidth = 1;
+      bubbleCtx.stroke();
 
-      // Pointer triangle
       const tipX = clamp(x, bx + 14, bx + boxW - 14);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
-      ctx.beginPath();
-      ctx.moveTo(tipX - 5, by + boxH - 0.5);
-      ctx.lineTo(tipX + 5, by + boxH - 0.5);
-      ctx.lineTo(tipX, by + boxH + 6);
-      ctx.closePath();
-      ctx.fill();
+      bubbleCtx.fillStyle = 'rgba(255, 255, 255, 0.97)';
+      bubbleCtx.beginPath();
+      bubbleCtx.moveTo(tipX - 5, by + boxH - 0.5);
+      bubbleCtx.lineTo(tipX + 5, by + boxH - 0.5);
+      bubbleCtx.lineTo(tipX, by + boxH + 6);
+      bubbleCtx.closePath();
+      bubbleCtx.fill();
 
-      // Local sentence
-      ctx.textBaseline = 'top';
-      ctx.textAlign = 'left';
-      ctx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#0f172a';
+      bubbleCtx.textBaseline = 'top';
+      bubbleCtx.textAlign = 'left';
+      bubbleCtx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
+      bubbleCtx.fillStyle = '#0f172a';
       let cursorY = by + padY;
       for (const line of localLines) {
-        ctx.fillText(line, bx + padX, cursorY);
+        bubbleCtx.fillText(line, bx + padX, cursorY);
         cursorY += 14;
       }
 
-      // English translation subtitle
       cursorY += 3;
-      ctx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#64748b';
+      bubbleCtx.font = '500 9.5px "Plus Jakarta Sans", sans-serif';
+      bubbleCtx.fillStyle = '#64748b';
       for (const line of enLines) {
-        ctx.fillText(line, bx + padX, cursorY);
+        bubbleCtx.fillText(line, bx + padX, cursorY);
         cursorY += 12;
       }
 
-      ctx.restore();
+      bubbleCtx.restore();
+    };
+
+    // MapLibre 3D Custom Layer — shares MapLibre's real WebGL depth buffer with 3D buildings!
+    const customLayer: maplibregl.CustomLayerInterface = {
+      id: CUSTOM_LAYER_ID,
+      type: 'custom',
+      renderingMode: '3d',
+      onAdd(_m, gl) {
+        colorProgram = createProgram(gl, COLOR_VERT, COLOR_FRAG);
+        spriteProgram = createProgram(gl, SPRITE_VERT, SPRITE_FRAG);
+        colorBuffer = gl.createBuffer();
+        spriteBuffer = gl.createBuffer();
+        broadleafTex = createCanvasTexture(gl, treeSprites.broadleaf);
+        palmTex = createCanvasTexture(gl, treeSprites.palm);
+      },
+      render(gl, options) {
+        if (colorVerts.length === 0 && broadleafVerts.length === 0 && palmVerts.length === 0) {
+          return;
+        }
+
+        const matrix = options.defaultProjectionData?.mainMatrix ?? options.modelViewProjectionMatrix;
+        if (!matrix) return;
+
+        // Enable real WebGL depth testing against buildings WITHOUT overriding MapLibre's depthRange
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        gl.depthMask(true);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.disable(gl.CULL_FACE);
+
+        // 1. Draw 3D vehicles & 3D NPCs (single draw call!)
+        if (colorProgram && colorBuffer && colorVerts.length > 0) {
+          gl.useProgram(colorProgram);
+          const uMatrix = gl.getUniformLocation(colorProgram, 'u_matrix');
+          const aPos = gl.getAttribLocation(colorProgram, 'a_pos');
+          const aColor = gl.getAttribLocation(colorProgram, 'a_color');
+
+          gl.uniformMatrix4fv(uMatrix, false, matrix);
+          gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(colorVerts), gl.DYNAMIC_DRAW);
+
+          const stride = 7 * 4;
+          gl.enableVertexAttribArray(aPos);
+          gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0);
+          gl.enableVertexAttribArray(aColor);
+          gl.vertexAttribPointer(aColor, 4, gl.FLOAT, false, stride, 3 * 4);
+
+          gl.drawArrays(gl.TRIANGLES, 0, colorVerts.length / 7);
+
+          gl.disableVertexAttribArray(aPos);
+          gl.disableVertexAttribArray(aColor);
+        }
+
+        // 2. Draw 3D camera-facing tree & palm billboards (depth-tested + alpha discard!)
+        if (spriteProgram && spriteBuffer && activeTreeAlpha > 0.01) {
+          gl.useProgram(spriteProgram);
+          const uMatrix = gl.getUniformLocation(spriteProgram, 'u_matrix');
+          const uTex = gl.getUniformLocation(spriteProgram, 'u_tex');
+          const uAlpha = gl.getUniformLocation(spriteProgram, 'u_alpha');
+          const aPos = gl.getAttribLocation(spriteProgram, 'a_pos');
+          const aUv = gl.getAttribLocation(spriteProgram, 'a_uv');
+
+          gl.uniformMatrix4fv(uMatrix, false, matrix);
+          gl.uniform1f(uAlpha, activeTreeAlpha);
+          gl.uniform1i(uTex, 0);
+          gl.activeTexture(gl.TEXTURE0);
+
+          const stride = 5 * 4;
+          gl.bindBuffer(gl.ARRAY_BUFFER, spriteBuffer);
+          gl.enableVertexAttribArray(aPos);
+          gl.enableVertexAttribArray(aUv);
+
+          if (broadleafTex && broadleafVerts.length > 0) {
+            gl.bindTexture(gl.TEXTURE_2D, broadleafTex);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(broadleafVerts), gl.DYNAMIC_DRAW);
+            gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0);
+            gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, stride, 3 * 4);
+            gl.drawArrays(gl.TRIANGLES, 0, broadleafVerts.length / 5);
+          }
+
+          if (palmTex && palmVerts.length > 0) {
+            gl.bindTexture(gl.TEXTURE_2D, palmTex);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(palmVerts), gl.DYNAMIC_DRAW);
+            gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0);
+            gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, stride, 3 * 4);
+            gl.drawArrays(gl.TRIANGLES, 0, palmVerts.length / 5);
+          }
+
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          gl.disableVertexAttribArray(aPos);
+          gl.disableVertexAttribArray(aUv);
+        }
+      },
+      onRemove(_m, gl) {
+        if (colorBuffer) gl.deleteBuffer(colorBuffer);
+        if (spriteBuffer) gl.deleteBuffer(spriteBuffer);
+        if (broadleafTex) gl.deleteTexture(broadleafTex);
+        if (palmTex) gl.deleteTexture(palmTex);
+        if (colorProgram) gl.deleteProgram(colorProgram);
+        if (spriteProgram) gl.deleteProgram(spriteProgram);
+        colorBuffer = null;
+        spriteBuffer = null;
+        broadleafTex = null;
+        palmTex = null;
+        colorProgram = null;
+        spriteProgram = null;
+      },
+    };
+
+    const ensureCustomLayerAttached = () => {
+      if (isDisposed || !map.isStyleLoaded()) return;
+      if (map.getLayer(CUSTOM_LAYER_ID)) return;
+
+      // Insert right AFTER terranoova-buildings-roof so all 3D buildings populate the depth buffer FIRST!
+      const layers = map.getStyle().layers ?? [];
+      let beforeId: string | undefined;
+      const roofIdx = layers.findIndex((l) => l.id === 'terranoova-buildings-roof');
+      if (roofIdx !== -1 && roofIdx + 1 < layers.length) {
+        beforeId = layers[roofIdx + 1].id;
+      } else {
+        const firstSymbol = layers.find((l) => l.type === 'symbol');
+        if (firstSymbol) beforeId = firstSymbol.id;
+      }
+
+      try {
+        map.addLayer(customLayer, beforeId);
+      } catch {
+        try {
+          map.addLayer(customLayer);
+        } catch {
+          // Ignore if style is currently rebuilding
+        }
+      }
     };
 
     const renderFrame = (now: number) => {
@@ -1307,117 +1852,39 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       lastTime = now;
 
       const zoom = map.getZoom();
-      ctx.clearRect(0, 0, lastCanvasW, lastCanvasH);
+      bubbleCtx.clearRect(0, 0, lastCanvasW, lastCanvasH);
 
       if (zoom >= SCAN_MIN_ZOOM) {
+        ensureCustomLayerAttached();
         updateSimulation(now, dt, zoom);
+        rebuildMeshes(zoom);
+        map.triggerRepaint();
 
-        const { yTop, yBot, pxTop, pxBot } = computePxPerMeterRamp();
-        const getPxPerMeterAtY = (y: number): number => {
-          const t = clamp((y - yTop) / Math.max(1, yBot - yTop), -0.35, 1.45);
-          return Math.max(0.05, pxTop + (pxBot - pxTop) * t);
-        };
-
-        const treeAlpha = smoothstep(MIN_TREE_ZOOM - 0.15, MIN_TREE_ZOOM + 0.25, zoom);
-        const vehicleAlpha = smoothstep(MIN_VEHICLE_ZOOM - 0.15, MIN_VEHICLE_ZOOM + 0.2, zoom);
-        const npcAlpha = smoothstep(MIN_NPC_ZOOM - 0.15, MIN_NPC_ZOOM + 0.2, zoom);
-
-        type RenderItem = {
-          sortY: number;
-          draw: () => void;
-        };
-        const items: RenderItem[] = [];
-
-        // Queue Trees (max 80, real-world height 6m broadleaf / 8m palm, bottom-anchored)
-        if (treeAlpha > 0.01 && trees.length > 0) {
-          for (let i = 0; i < trees.length; i++) {
-            const t = trees[i];
-            const p = map.project([t.lng, t.lat]);
-            if (p.x < -40 || p.x > lastCanvasW + 40 || p.y < -50 || p.y > lastCanvasH + 50) continue;
-
-            const ppm = getPxPerMeterAtY(p.y);
-            const realHeightM = (t.isPalm ? TREE_PALM_HEIGHT_M : TREE_BROADLEAF_HEIGHT_M) * t.scaleVar;
-            const sprite = t.isPalm ? sprites.palm : sprites.broadleaf;
-            const drawH = realHeightM * ppm;
-            const drawW = drawH * (sprite.width / sprite.height);
-
-            items.push({
-              sortY: p.y,
-              draw: () => {
-                ctx.globalAlpha = treeAlpha;
-                // Anchor exact bottom edge of trunk to ground point (p.x, p.y)
-                ctx.drawImage(sprite, p.x - drawW / 2, p.y - drawH, drawW, drawH);
-              },
-            });
-          }
-        }
-
-        // Queue Vehicles (max 10, real-world 4.2m×1.8m car / 2.0m motor, with smooth fade-out/in alpha)
-        if (vehicleAlpha > 0.01 && vehicles.length > 0) {
-          for (let i = 0; i < vehicles.length; i++) {
-            const v = vehicles[i];
-            if (v.alpha <= 0.01) continue;
-            const p = map.project([v.lng, v.lat]);
-            if (p.x < -30 || p.x > lastCanvasW + 30 || p.y < -30 || p.y > lastCanvasH + 30) continue;
-            const ppm = getPxPerMeterAtY(p.y);
-
-            items.push({
-              sortY: p.y,
-              draw: () => {
-                ctx.globalAlpha = vehicleAlpha * v.alpha;
-                drawVehicle(p.x, p.y, v.headingRad, ppm, v.isMoto, v.color);
-              },
-            });
-          }
-        }
-
-        // Queue NPCs (max 12, 1.4x visual height = 2.38m, feet anchored strictly to ground)
-        let talkingBubbleCoords: { x: number; y: number; phrase: NpcPhrase } | null = null;
-        if (npcAlpha > 0.01 && npcs.length > 0) {
-          for (let i = 0; i < npcs.length; i++) {
-            const n = npcs[i];
-            const p = map.project([n.lng, n.lat]);
-            if (p.x < -24 || p.x > lastCanvasW + 24 || p.y < -30 || p.y > lastCanvasH + 24) continue;
-            const ppm = getPxPerMeterAtY(p.y);
-
-            items.push({
-              sortY: p.y,
-              draw: () => {
-                ctx.globalAlpha = npcAlpha;
-                drawNpc(p.x, p.y, ppm, n.walkPhase, n.shirtColor, n.hairColor);
-              },
-            });
-
-            if (activeBubble && activeBubble.npcIndex === i) {
-              talkingBubbleCoords = {
-                x: p.x,
-                y: p.y - NPC_HEIGHT_M * NPC_VISUAL_SCALE * ppm,
-                phrase: activeBubble.phrase,
-              };
-            }
-          }
-        }
-
-        // Depth-sort back to front
-        items.sort((a, b) => a.sortY - b.sortY);
-        for (let i = 0; i < items.length; i++) {
-          items[i].draw();
-        }
-        ctx.globalAlpha = 1;
-
-        // Render active chat bubble cleanly above talking NPC
-        if (talkingBubbleCoords && activeBubble) {
+        // Render ONLY the active NPC speech bubble on the tiny 2D canvas overlay
+        if (activeBubble && zoom >= MIN_NPC_ZOOM && npcs[activeBubble.npcIndex]) {
+          const npc = npcs[activeBubble.npcIndex];
+          const p = map.project([npc.lng, npc.lat]);
+          const latRad = (npc.lat * Math.PI) / 180;
+          const ppm =
+            (512 * Math.pow(2, zoom)) / (EARTH_CIRCUMFERENCE_M * Math.max(0.2, Math.cos(latRad)));
           const remaining = activeBubble.expiresAt - now;
           const fadeOut = remaining < 350 ? clamp(remaining / 350, 0, 1) : 1;
           const elapsed = 4000 - remaining;
           const fadeIn = elapsed < 220 ? clamp(elapsed / 220, 0, 1) : 1;
+          const npcAlpha = smoothstep(MIN_NPC_ZOOM - 0.15, MIN_NPC_ZOOM + 0.2, zoom);
+
           drawSpeechBubble(
-            talkingBubbleCoords.x,
-            talkingBubbleCoords.y,
-            talkingBubbleCoords.phrase,
+            p.x,
+            p.y - NPC_HEIGHT_M * NPC_VISUAL_SCALE * ppm,
+            activeBubble.phrase,
             Math.min(fadeIn, fadeOut) * npcAlpha,
           );
         }
+      } else if (colorVerts.length > 0 || broadleafVerts.length > 0 || palmVerts.length > 0) {
+        colorVerts.length = 0;
+        broadleafVerts.length = 0;
+        palmVerts.length = 0;
+        map.triggerRepaint();
       }
 
       rafId = window.requestAnimationFrame(renderFrame);
@@ -1435,16 +1902,22 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       }
     };
 
-    resizeCanvas();
-    window.addEventListener('resize', resizeCanvas);
+    const handleStyleReady = () => {
+      ensureCustomLayerAttached();
+      scanViewportFeatures();
+    };
+
+    resizeBubbleCanvas();
+    window.addEventListener('resize', resizeBubbleCanvas);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     map.on('moveend', scheduleScan);
     map.on('zoomend', scheduleScan);
+    map.on('style.load', handleStyleReady);
 
     if (map.isStyleLoaded()) {
-      scanViewportFeatures();
+      handleStyleReady();
     } else {
-      map.once('load', scanViewportFeatures);
+      map.once('load', handleStyleReady);
     }
 
     lastTime = performance.now();
@@ -1454,16 +1927,24 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       isDisposed = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (scanTimer !== null) window.clearTimeout(scanTimer);
-      window.removeEventListener('resize', resizeCanvas);
+      window.removeEventListener('resize', resizeBubbleCanvas);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       map.off('moveend', scheduleScan);
       map.off('zoomend', scheduleScan);
+      map.off('style.load', handleStyleReady);
+      try {
+        if (map.getLayer(CUSTOM_LAYER_ID)) {
+          map.removeLayer(CUSTOM_LAYER_ID);
+        }
+      } catch {
+        // Ignore if map was already removed
+      }
     };
   }, [map]);
 
   return (
     <canvas
-      ref={canvasRef}
+      ref={bubbleCanvasRef}
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 z-10 w-full h-full"
     />

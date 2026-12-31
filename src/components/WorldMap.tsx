@@ -290,6 +290,40 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
       // Ignore if style rejects roof layer
     }
   }
+
+  // Move street/road name labels BELOW the lowest 3D building layer so labels never draw on top of roofs
+  const allLayers = map.getStyle().layers ?? [];
+  const baseBuildingId =
+    (existing3D && !existing3D.id.startsWith('terranoova-buildings-') ? existing3D.id : undefined) ||
+    (map.getLayer('terranoova-buildings-solid') ? 'terranoova-buildings-solid' : undefined) ||
+    (map.getLayer('terranoova-buildings-textured') ? 'terranoova-buildings-textured' : undefined) ||
+    (map.getLayer('terranoova-buildings-roof') ? 'terranoova-buildings-roof' : undefined);
+
+  if (baseBuildingId) {
+    const roadLabelIds: string[] = [];
+    for (const layer of allLayers) {
+      if (layer.type !== 'symbol') continue;
+      const sourceLayer = 'source-layer' in layer ? String(layer['source-layer'] || '') : '';
+      const idLower = layer.id.toLowerCase();
+      if (
+        sourceLayer === 'transportation_name' ||
+        idLower.includes('road_label') ||
+        idLower.includes('road-label') ||
+        idLower.includes('highway_name') ||
+        idLower.includes('highway-name') ||
+        idLower.includes('street_name')
+      ) {
+        roadLabelIds.push(layer.id);
+      }
+    }
+    for (const labelId of roadLabelIds) {
+      try {
+        map.moveLayer(labelId, baseBuildingId);
+      } catch {
+        // Ignore if layer was removed concurrently
+      }
+    }
+  }
 }
 
 export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: WorldMapProps) {
