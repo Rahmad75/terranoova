@@ -26,8 +26,18 @@ const TERRAIN_SOURCE_ID = 'terranoova-terrain-dem';
 const HILLSHADE_LAYER_ID = 'terranoova-terrain-hillshade';
 const TERRAIN_PREF_KEY = 'terranoova_terrain_enabled_v1';
 const AWS_TERRARIUM_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
-const TERRAIN_MAX_EXAGGERATION = 1.3;
+const TERRAIN_WORLD_EXAGGERATION = 1.4;
+const TERRAIN_MID_EXAGGERATION = 1.15;
 const TERRAIN_CITY_EXAGGERATION = 1.0;
+
+const HILLSHADE_PAINT = {
+  'hillshade-exaggeration': 0.15,
+  'hillshade-shadow-color': 'rgba(138, 108, 82, 0.15)',
+  'hillshade-highlight-color': 'rgba(255, 255, 255, 0)',
+  'hillshade-accent-color': 'rgba(138, 108, 82, 0)',
+  'hillshade-illumination-direction': 315,
+  'hillshade-illumination-anchor': 'viewport',
+} as const;
 
 const HOUSE_YARD_SOURCE_ID = 'terranoova-player-house-yard-source';
 const HOUSE_YARD_LAYER_ID = 'terranoova-player-house-yard';
@@ -186,14 +196,24 @@ function saveTerrainPreference(enabled: boolean): void {
 }
 
 function getTerrainExaggerationForZoom(zoom: number): number {
-  // Full 1.3 exaggeration across world/country/mountain zooms; gently flatten to 1.0 inside close city zoom
-  const startFlattenZoom = 13.5;
-  const endFlattenZoom = 16.5;
-  if (zoom <= startFlattenZoom) return TERRAIN_MAX_EXAGGERATION;
-  if (zoom >= endFlattenZoom) return TERRAIN_CITY_EXAGGERATION;
-  const t = (zoom - startFlattenZoom) / (endFlattenZoom - startFlattenZoom);
-  const smooth = t * t * (3 - 2 * t);
-  return TERRAIN_MAX_EXAGGERATION + (TERRAIN_CITY_EXAGGERATION - TERRAIN_MAX_EXAGGERATION) * smooth;
+  // Smooth exaggeration curve (no sudden jumps):
+  // - zoom <= 12: 1.4 (full mountains & valleys at country/world view)
+  // - zoom 12..13: smoothstep 1.4 -> 1.15
+  // - zoom 13..15: 1.15 (balanced city/valley relief)
+  // - zoom 15..16: smoothstep 1.15 -> 1.0
+  // - zoom >= 16: 1.0 (flat & neat for close city buildings and straight roofs)
+  const smoothstep = (t: number) => t * t * (3 - 2 * t);
+  if (zoom <= 12) return TERRAIN_WORLD_EXAGGERATION;
+  if (zoom < 13) {
+    const s = smoothstep(zoom - 12);
+    return TERRAIN_WORLD_EXAGGERATION + (TERRAIN_MID_EXAGGERATION - TERRAIN_WORLD_EXAGGERATION) * s;
+  }
+  if (zoom <= 15) return TERRAIN_MID_EXAGGERATION;
+  if (zoom < 16) {
+    const s = smoothstep(zoom - 15);
+    return TERRAIN_MID_EXAGGERATION + (TERRAIN_CITY_EXAGGERATION - TERRAIN_MID_EXAGGERATION) * s;
+  }
+  return TERRAIN_CITY_EXAGGERATION;
 }
 
 function findInsertBeforeForHillshade(map: maplibregl.Map): string | undefined {
@@ -242,7 +262,7 @@ function ensureTerrainAndHillshade(
     }
   }
 
-  // 2. Add subtle bright-theme hillshade above land, strictly below water/roads/buildings
+  // 2. Add ultra-subtle light-brown slope shadow hillshade (zero white highlight so land colors stay natural)
   const desiredVisibility = terrainEnabled && hillshadeAllowed ? 'visible' : 'none';
   if (!map.getLayer(HILLSHADE_LAYER_ID)) {
     try {
@@ -255,14 +275,7 @@ function ensureTerrainAndHillshade(
           layout: {
             visibility: desiredVisibility,
           },
-          paint: {
-            'hillshade-exaggeration': 0.28,
-            'hillshade-shadow-color': 'rgba(138, 108, 82, 0.36)',
-            'hillshade-highlight-color': 'rgba(255, 255, 255, 0.72)',
-            'hillshade-accent-color': 'rgba(182, 152, 122, 0.22)',
-            'hillshade-illumination-direction': 315,
-            'hillshade-illumination-anchor': 'viewport',
-          },
+          paint: { ...HILLSHADE_PAINT },
         },
         beforeId,
       );
@@ -272,6 +285,10 @@ function ensureTerrainAndHillshade(
   } else {
     try {
       map.setLayoutProperty(HILLSHADE_LAYER_ID, 'visibility', desiredVisibility);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, 'hillshade-exaggeration', HILLSHADE_PAINT['hillshade-exaggeration']);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, 'hillshade-shadow-color', HILLSHADE_PAINT['hillshade-shadow-color']);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, 'hillshade-highlight-color', HILLSHADE_PAINT['hillshade-highlight-color']);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, 'hillshade-accent-color', HILLSHADE_PAINT['hillshade-accent-color']);
     } catch {
       // ignore if style reloading
     }
@@ -881,12 +898,12 @@ export function WorldMap({
         el.style.visibility = z <= 10 ? 'visible' : 'hidden';
       }
 
-      // Gently flatten 3D terrain from 1.3 down to 1.0 in close city zoom so houses & roads stay neat
+      // Smoothly transition terrain exaggeration: 1.4 (<13) -> 1.15 (13-15) -> 1.0 (>=16)
       if (terrainEnabledRef.current && map.isStyleLoaded() && map.getSource(TERRAIN_SOURCE_ID)) {
         const nextExag = Number(getTerrainExaggerationForZoom(z).toFixed(2));
         if (
           lastTerrainExagRef.current === null ||
-          Math.abs(nextExag - lastTerrainExagRef.current) >= 0.02
+          Math.abs(nextExag - lastTerrainExagRef.current) >= 0.01
         ) {
           try {
             map.setTerrain({ source: TERRAIN_SOURCE_ID, exaggeration: nextExag });
