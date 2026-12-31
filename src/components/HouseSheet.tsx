@@ -149,7 +149,7 @@ export function HouseSheet({
                   Kamu belum punya rumah pertama
                 </h3>
                 <p className="mt-1.5 text-[12.5px] text-slate-500 leading-relaxed max-w-[280px] mx-auto">
-                  Zoom peta di negara kewarganegaraanmu ({citizenshipName}), lalu ketuk bangunan yang termasuk 25% terkecil di area sekitar untuk mengklaim rumah pertamamu gratis.
+                  Zoom peta di negara kewarganegaraanmu ({citizenshipName}), lalu ketuk bangunan dengan luas dasar maksimal 1.000 m² untuk mengklaim rumah pertamamu gratis.
                 </p>
               </div>
               <button
@@ -237,11 +237,6 @@ export function HouseSheet({
                           : getHouseTier(house.baseAreaM2).incomeBonusPct}
                         %
                       </p>
-                      {typeof house.percentile === 'number' && (
-                        <p className="text-[10px] font-semibold text-teal-700 tabular-nums truncate">
-                          {house.percentile}% terkecil di area
-                        </p>
-                      )}
                     </div>
                   </div>
                 </div>

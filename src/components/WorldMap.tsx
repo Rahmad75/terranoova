@@ -6,8 +6,9 @@ import { createFacadePatternImageData } from '../utils/citySprites';
 import { CityLifeLayer } from './CityLifeLayer';
 
 import { getHouseLevelDef } from '../data/houseLevels';
+import { resolveTappedBuildingArea } from '../utils/buildingAreaStitcher';
 import type { PlayerHouse } from '../utils/playerStorage';
-import { computeBuildingAreaM2, scaleRingFromCentroid } from '../utils/polygonArea';
+import { scaleRingFromCentroid } from '../utils/polygonArea';
 import type { TappedBuildingInfo } from './BuildingClaimPopup';
 
 const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -33,7 +34,7 @@ interface WorldMapProps {
   resetTrigger: number;
   house?: PlayerHouse | null;
   ktpUsername?: string | null;
-  tappedBuildingRing?: [number, number][] | null;
+  tappedBuildingRings?: [number, number][][] | null;
   flyToHouseTrigger?: number;
   onMapInteract?: () => void;
   onFlyEnd?: (country: Country) => void;
@@ -466,7 +467,7 @@ export function WorldMap({
   resetTrigger,
   house = null,
   ktpUsername = null,
-  tappedBuildingRing = null,
+  tappedBuildingRings = null,
   flyToHouseTrigger = 0,
   onMapInteract,
   onFlyEnd,
@@ -588,59 +589,8 @@ export function WorldMap({
       if (!onBuildingTapRef.current) return;
       if (map.getZoom() < 14.0) return;
 
-      let features: maplibregl.MapGeoJSONFeature[] = [];
-      try {
-        features = map.queryRenderedFeatures(e.point);
-      } catch {
-        return;
-      }
-
-      const buildingFeat = features.find(
-        (f) =>
-          f.sourceLayer === 'building' &&
-          f.geometry &&
-          (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'),
-      );
-      if (!buildingFeat) return;
-
-      const parsed = computeBuildingAreaM2(buildingFeat.geometry);
-      if (!parsed) return;
-
-      // Deduplicate all visible buildings on screen and rank the tapped building by footprint area
-      const dedupKey = (centroid: [number, number], areaM2: number) =>
-        `${centroid[0].toFixed(5)},${centroid[1].toFixed(5)},${Math.round(areaM2)}`;
-
-      const tappedKey = dedupKey(parsed.centroid, parsed.areaM2);
-      const uniqueBuildings = new Map<string, number>();
-      uniqueBuildings.set(tappedKey, parsed.areaM2);
-
-      try {
-        const allVisible = map.queryRenderedFeatures();
-        for (let i = 0; i < allVisible.length; i++) {
-          const f = allVisible[i];
-          if (
-            f.sourceLayer !== 'building' ||
-            !f.geometry ||
-            (f.geometry.type !== 'Polygon' && f.geometry.type !== 'MultiPolygon')
-          ) {
-            continue;
-          }
-          const b = computeBuildingAreaM2(f.geometry);
-          if (!b) continue;
-          const k = dedupKey(b.centroid, b.areaM2);
-          if (!uniqueBuildings.has(k)) {
-            uniqueBuildings.set(k, b.areaM2);
-          }
-        }
-      } catch {
-        // fallback to single building
-      }
-
-      const sortedAreas = Array.from(uniqueBuildings.values()).sort((a, b) => a - b);
-      const totalCount = sortedAreas.length;
-      let rank = sortedAreas.findIndex((a) => a >= parsed.areaM2 - 0.05) + 1;
-      if (rank < 1) rank = 1;
-      const percentile = Math.max(1, Math.min(100, Math.round((rank / totalCount) * 100)));
+      const stitched = resolveTappedBuildingArea(map, e.point, e.lngLat);
+      if (!stitched) return;
 
       // Best-effort local city/town name from already-rendered place labels (zero API fetch!)
       let cityName = selectedCountryRef.current?.capital ?? '';
@@ -665,13 +615,11 @@ export function WorldMap({
       }
 
       onBuildingTapRef.current({
-        areaM2: parsed.areaM2,
-        footprintRing: parsed.outerRing,
-        centroid: parsed.centroid,
+        areaM2: stitched.areaM2,
+        footprintRing: stitched.footprintRing,
+        highlightRings: stitched.highlightRings,
+        centroid: stitched.centroid,
         cityName,
-        rank,
-        totalCount,
-        percentile,
       });
     });
 
@@ -812,7 +760,7 @@ export function WorldMap({
     });
   }, [flyToHouseTrigger]);
 
-  // Highlight ONLY the single building tapped by the player while hunting (zero cheat hints!)
+  // Highlight ONLY the single building (including any stitched tile fragments) tapped while hunting
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
@@ -821,18 +769,17 @@ export function WorldMap({
       if (!map.isStyleLoaded()) return;
       const data = {
         type: 'FeatureCollection' as const,
-        features: tappedBuildingRing
-          ? [
-              {
+        features:
+          tappedBuildingRings && tappedBuildingRings.length > 0
+            ? tappedBuildingRings.map((ring) => ({
                 type: 'Feature' as const,
                 properties: {},
                 geometry: {
                   type: 'Polygon' as const,
-                  coordinates: [tappedBuildingRing],
+                  coordinates: [ring],
                 },
-              },
-            ]
-          : [],
+              }))
+            : [],
       };
 
       const existing = map.getSource(TAPPED_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
@@ -841,7 +788,7 @@ export function WorldMap({
         return;
       }
 
-      if (!tappedBuildingRing) return;
+      if (!tappedBuildingRings || tappedBuildingRings.length === 0) return;
       try {
         map.addSource(TAPPED_SOURCE_ID, { type: 'geojson', data });
         map.addLayer({
@@ -876,7 +823,7 @@ export function WorldMap({
     return () => {
       map.off('style.load', syncHighlight);
     };
-  }, [mapInstance, tappedBuildingRing]);
+  }, [mapInstance, tappedBuildingRings]);
 
   // Render evolving 3D player house model + "Rumah [username]" marker on the map
   useEffect(() => {

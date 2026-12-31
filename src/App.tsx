@@ -218,7 +218,7 @@ export default function App() {
   const handleClaimHouse = useCallback(
     (info: TappedBuildingInfo) => {
       if (!ktp || house) return;
-      const evaluation = evaluateBuildingClaim(info.areaM2, info.rank, info.totalCount);
+      const evaluation = evaluateBuildingClaim(info.areaM2);
       if (!evaluation.claimable || !evaluation.tier) return;
       const homeCountry = citizenshipCountry ?? selectedCountry;
       const newHouse: PlayerHouse = {
@@ -233,9 +233,6 @@ export default function App() {
         tier: evaluation.tier.id,
         tierLabel: evaluation.tier.label,
         incomeBonusPct: evaluation.tier.incomeBonusPct,
-        percentile: evaluation.percentile,
-        rank: info.rank,
-        comparedCount: info.totalCount,
         level: 1,
         pendingLevel: null,
         buildStartedAt: null,
@@ -351,7 +348,7 @@ export default function App() {
         resetTrigger={resetTrigger}
         house={house}
         ktpUsername={ktp?.username ?? null}
-        tappedBuildingRing={tappedBuilding?.footprintRing ?? null}
+        tappedBuildingRings={tappedBuilding?.highlightRings ?? null}
         flyToHouseTrigger={flyToHouseTrigger}
         onFlyEnd={handleFlyEnd}
         onBuildingTap={handleBuildingTap}
