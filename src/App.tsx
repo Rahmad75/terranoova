@@ -10,6 +10,7 @@ import {
 } from './components/BuildingClaimPopup';
 import { ChatDrawer } from './components/ChatDrawer';
 import { CountryInfoPanel } from './components/CountryInfoPanel';
+import { GajikuSheet } from './components/GajikuSheet';
 import { HouseMarkerPopup } from './components/HouseMapLinks';
 import { HouseSheet } from './components/HouseSheet';
 import { HouseSuggestionPanel } from './components/HouseSuggestionPanel';
@@ -138,6 +139,8 @@ export default function App() {
   const [isWorldSheetOpen, setIsWorldSheetOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isJobsOpen, setIsJobsOpen] = useState(false);
+  const [isGajikuOpen, setIsGajikuOpen] = useState(false);
+  const [lastProfileSubMenu, setLastProfileSubMenu] = useState<'kerja' | 'gajiku' | null>(null);
   const [isHouseOpen, setIsHouseOpen] = useState(false);
   const [sheetContinent, setSheetContinent] = useState<ContinentId | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -184,6 +187,8 @@ export default function App() {
         setIsWorldSheetOpen(false);
         setIsProfileOpen(false);
         setIsJobsOpen(false);
+        setIsGajikuOpen(false);
+        setLastProfileSubMenu(null);
         setIsHouseOpen(false);
         setIsChatOpen(false);
         setActiveSuggestion(null);
@@ -510,6 +515,7 @@ export default function App() {
     try {
       setIsProfileOpen(false);
       setIsJobsOpen(false);
+      setIsGajikuOpen(false);
       await signOut(auth);
     } catch {
       setNotice('Gagal keluar dari akun. Coba lagi.');
@@ -520,6 +526,7 @@ export default function App() {
     setIsChatOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsGajikuOpen(false);
     setIsHouseOpen(false);
     clearBuildingPopup();
     setSheetContinent(null);
@@ -531,6 +538,7 @@ export default function App() {
       setIsChatOpen(false);
       setIsProfileOpen(false);
       setIsJobsOpen(false);
+      setIsGajikuOpen(false);
       setIsHouseOpen(false);
       clearBuildingPopup();
       setSheetContinent(continentId);
@@ -546,6 +554,7 @@ export default function App() {
       setIsWorldSheetOpen(false);
       setIsProfileOpen(false);
       setIsJobsOpen(false);
+      setIsGajikuOpen(false);
       setIsHouseOpen(false);
       setIsChatOpen(false);
       setActiveSuggestion(null);
@@ -725,7 +734,7 @@ export default function App() {
 
   const handleOtherHouseTap = useCallback(
     (other: PublicHouse) => {
-      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isGajikuOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
       setIsCountryPanelOpen(false);
@@ -735,12 +744,12 @@ export default function App() {
       setIsHousePopupOpen(false);
       setSelectedOtherHouse(other);
     },
-    [isWorldSheetOpen, isProfileOpen, isJobsOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
+    [isWorldSheetOpen, isProfileOpen, isJobsOpen, isGajikuOpen, isHouseOpen, isChatOpen, isOnboardingOpen],
   );
 
   const handleBuildingTap = useCallback(
     (info: TappedBuildingInfo) => {
-      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
+      if (isWorldSheetOpen || isProfileOpen || isJobsOpen || isGajikuOpen || isHouseOpen || isChatOpen || isOnboardingOpen) {
         return;
       }
 
@@ -780,6 +789,7 @@ export default function App() {
       isWorldSheetOpen,
       isProfileOpen,
       isJobsOpen,
+      isGajikuOpen,
       isHouseOpen,
       isChatOpen,
       isOnboardingOpen,
@@ -917,6 +927,7 @@ export default function App() {
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
     setIsJobsOpen(false);
+    setIsGajikuOpen(false);
     setIsHouseOpen(false);
     clearBuildingPopup();
     setIsChatOpen(true);
@@ -926,10 +937,24 @@ export default function App() {
     setIsChatOpen(false);
     setIsWorldSheetOpen(false);
     setIsProfileOpen(false);
+    setIsGajikuOpen(false);
     setIsHouseOpen(false);
     setIsCountryPanelOpen(false);
     clearBuildingPopup();
+    setLastProfileSubMenu('kerja');
     setIsJobsOpen(true);
+  }, [clearBuildingPopup]);
+
+  const handleOpenGajiku = useCallback(() => {
+    setIsChatOpen(false);
+    setIsWorldSheetOpen(false);
+    setIsProfileOpen(false);
+    setIsJobsOpen(false);
+    setIsHouseOpen(false);
+    setIsCountryPanelOpen(false);
+    clearBuildingPopup();
+    setLastProfileSubMenu('gajiku');
+    setIsGajikuOpen(true);
   }, [clearBuildingPopup]);
 
   const handleStartShift = useCallback(
@@ -1028,6 +1053,7 @@ export default function App() {
         setIsChatOpen(false);
         setIsWorldSheetOpen(false);
         setIsJobsOpen(false);
+        setIsGajikuOpen(false);
         setIsHouseOpen(false);
         clearBuildingPopup();
         setIsProfileOpen(true);
@@ -1038,6 +1064,7 @@ export default function App() {
         setIsWorldSheetOpen(false);
         setIsProfileOpen(false);
         setIsJobsOpen(false);
+        setIsGajikuOpen(false);
         setIsCountryPanelOpen(false);
         clearBuildingPopup();
         setIsHouseOpen(true);
@@ -1054,7 +1081,7 @@ export default function App() {
 
   const activeTab: NavTabId = isHouseOpen
     ? 'rumah'
-    : isProfileOpen || isJobsOpen
+    : isProfileOpen || isJobsOpen || isGajikuOpen
       ? 'diri'
       : 'dunia';
 
@@ -1158,6 +1185,7 @@ export default function App() {
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isJobsOpen &&
+          !isGajikuOpen &&
           !isChatOpen
             ? activeSuggestion
             : null
@@ -1183,6 +1211,7 @@ export default function App() {
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isJobsOpen &&
+          !isGajikuOpen &&
           !isHouseOpen &&
           !isChatOpen
             ? house
@@ -1197,6 +1226,7 @@ export default function App() {
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isJobsOpen &&
+          !isGajikuOpen &&
           !isHouseOpen &&
           !isChatOpen &&
           !isOnboardingOpen
@@ -1218,6 +1248,7 @@ export default function App() {
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isJobsOpen &&
+          !isGajikuOpen &&
           !isHouseOpen &&
           !isChatOpen
         }
@@ -1272,10 +1303,12 @@ export default function App() {
         walletAmount={walletAmount}
         walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : null}
         activeShift={activeShift}
+        activeSubMenu={lastProfileSubMenu}
         onClose={() => setIsProfileOpen(false)}
         onSelectCountry={handleSelectCountry}
         onOpenWorldSheet={handleOpenWorldSheet}
         onOpenJobs={handleOpenJobs}
+        onOpenGajiku={handleOpenGajiku}
         onLogout={handleLogout}
       />
 
@@ -1293,6 +1326,20 @@ export default function App() {
         onClaimShift={handleClaimShift}
         onRequestKtp={() => {
           setIsJobsOpen(false);
+          setIsOnboardingOpen(true);
+        }}
+      />
+
+      {/* Gajiku Read-Only Salary Breakdown Sheet (opened from Menu Diri) */}
+      <GajikuSheet
+        isOpen={isGajikuOpen}
+        ktp={ktp}
+        house={house}
+        walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : 'USD'}
+        jobSkills={jobSkills}
+        onClose={() => setIsGajikuOpen(false)}
+        onRequestKtp={() => {
+          setIsGajikuOpen(false);
           setIsOnboardingOpen(true);
         }}
       />

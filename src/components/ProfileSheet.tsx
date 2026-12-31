@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, Briefcase, ChevronRight, Compass, LogOut, Sparkles, Stamp, X } from 'lucide-react';
+import {
+  Award,
+  BookOpen,
+  Briefcase,
+  Compass,
+  LogOut,
+  ReceiptText,
+  Sparkles,
+  Stamp,
+  Trophy,
+  X,
+} from 'lucide-react';
 import { ALL_COUNTRIES, type Country } from '../data/countries';
 import { formatWalletAmount, JOB_BY_ID, type ActiveShift } from '../data/jobs';
 import {
@@ -21,10 +32,12 @@ interface ProfileSheetProps {
   walletAmount?: number;
   walletCurrency?: string | null;
   activeShift?: ActiveShift | null;
+  activeSubMenu?: 'kerja' | 'gajiku' | null;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
   onOpenWorldSheet: () => void;
   onOpenJobs?: () => void;
+  onOpenGajiku?: () => void;
   onLogout?: () => void;
 }
 
@@ -35,16 +48,22 @@ export function ProfileSheet({
   walletAmount = 0,
   walletCurrency = null,
   activeShift = null,
+  activeSubMenu = null,
   onClose,
   onSelectCountry,
   onOpenWorldSheet,
   onOpenJobs,
+  onOpenGajiku,
   onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [soonTab, setSoonTab] = useState<'belajar' | 'gelar' | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setSoonTab(null);
+      return;
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -175,36 +194,102 @@ export function ProfileSheet({
           </div>
         </div>
 
-        {/* Kerja & Dompet Entry Button */}
-        {onOpenJobs && (
-          <div className="px-4 pb-3 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenJobs}
-              className="w-full rounded-2xl bg-gradient-to-br from-teal-50 to-emerald-50 hover:from-teal-100/80 hover:to-emerald-100/80 border border-teal-200/80 p-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0">
-                  <Briefcase className="w-4.5 h-4.5" />
+        {/* Quick Menu Row: Kerja, Gajiku, Belajar, Gelar */}
+        {(onOpenJobs || onOpenGajiku) && (
+          <div className="px-4 pb-3 shrink-0 space-y-2">
+            <div className="grid grid-cols-4 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSoonTab(null);
+                  onOpenJobs?.();
+                }}
+                className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
+                  activeSubMenu === 'kerja' && !soonTab
+                    ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+                    : 'bg-teal-50/80 hover:bg-teal-100/80 text-teal-900 border-teal-200/80'
+                }`}
+              >
+                <Briefcase className="w-4 h-4 shrink-0" />
+                <span>Kerja</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSoonTab(null);
+                  onOpenGajiku?.();
+                }}
+                className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
+                  activeSubMenu === 'gajiku' && !soonTab
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-900 border-emerald-200/80'
+                }`}
+              >
+                <ReceiptText className="w-4 h-4 shrink-0" />
+                <span>Gajiku</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSoonTab((prev) => (prev === 'belajar' ? null : 'belajar'))}
+                className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
+                  soonTab === 'belajar'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                }`}
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Belajar</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSoonTab((prev) => (prev === 'gelar' ? null : 'gelar'))}
+                className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
+                  soonTab === 'gelar'
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200/80'
+                }`}
+              >
+                <Trophy className="w-4 h-4 shrink-0" />
+                <span>Gelar</span>
+              </button>
+            </div>
+
+            {soonTab ? (
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/90 px-3.5 py-3 flex items-center gap-3 animate-fade-in">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    soonTab === 'belajar'
+                      ? 'bg-sky-100 text-sky-700'
+                      : 'bg-amber-100 text-amber-700'
+                  }`}
+                >
+                  {soonTab === 'belajar' ? (
+                    <BookOpen className="w-4.5 h-4.5" />
+                  ) : (
+                    <Trophy className="w-4.5 h-4.5" />
+                  )}
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[13.5px] font-extrabold text-teal-950 truncate">
-                    Kerja
+                  <p className="text-[13px] font-extrabold text-slate-900">
+                    {soonTab === 'belajar' ? 'Belajar' : 'Gelar'}
                   </p>
-                  <p className="text-[11px] font-semibold text-teal-700 truncate tabular-nums">
-                    {activeShift
-                      ? `Shift aktif: ${JOB_BY_ID[activeShift.jobId]?.name ?? 'Bekerja'}`
-                      : walletCurrency
-                        ? `Dompet: ${formatWalletAmount(walletAmount, walletCurrency)}`
-                        : 'Mulai kerja & kumpulkan gaji'}
+                  <p className="text-[11.5px] font-semibold text-slate-500">
+                    Segera hadir
                   </p>
                 </div>
               </div>
-              <div className="inline-flex items-center gap-1 shrink-0 text-[11.5px] font-bold text-teal-700">
-                <span>Buka</span>
-                <ChevronRight className="w-4 h-4" />
-              </div>
-            </button>
+            ) : (activeShift || walletCurrency) ? (
+              <p className="px-1 text-[11px] font-semibold text-teal-700 truncate tabular-nums">
+                {activeShift
+                  ? `Shift aktif: ${JOB_BY_ID[activeShift.jobId]?.name ?? 'Bekerja'}`
+                  : walletCurrency
+                    ? `Dompet: ${formatWalletAmount(walletAmount, walletCurrency)}`
+                    : null}
+              </p>
+            ) : null}
           </div>
         )}
 
