@@ -8,6 +8,7 @@ import {
   type NpcPhrase,
 } from '../data/cityLifeData';
 import { createAllVehicleSprites, createTreeSprites } from '../utils/citySprites';
+import type { PlayerHouseScene } from '../utils/houseGeometry';
 
 // Hard performance caps
 const MAX_TREES = 80;
@@ -119,6 +120,7 @@ interface ActiveBubble {
 interface CityLifeLayerProps {
   map: maplibregl.Map | null;
   selectedCountry: Country | null;
+  playerHouseScene?: PlayerHouseScene | null;
 }
 
 // ---------- Pure Math Helpers ----------
@@ -205,6 +207,19 @@ function buildFootprint(rings: number[][][]): BuildingFootprint | null {
     maxLng,
     minLat,
     maxLat,
+  };
+}
+
+function getHouseExclusionFootprints(scene: PlayerHouseScene | null): {
+  lot: BuildingFootprint | null;
+  model: BuildingFootprint | null;
+  path: BuildingFootprint | null;
+} {
+  if (!scene) return { lot: null, model: null, path: null };
+  return {
+    lot: buildFootprint([scene.lotRing]),
+    model: buildFootprint([scene.modelFootprintRing]),
+    path: scene.pathRing ? buildFootprint([scene.pathRing]) : null,
   };
 }
 
@@ -688,10 +703,21 @@ function pushBillboardQuad(
   );
 }
 
-export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
+export function CityLifeLayer({
+  map,
+  selectedCountry,
+  playerHouseScene = null,
+}: CityLifeLayerProps) {
   const bubbleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const countryRef = useRef<Country | null>(selectedCountry);
   countryRef.current = selectedCountry;
+  const houseSceneRef = useRef<PlayerHouseScene | null>(playerHouseScene);
+  houseSceneRef.current = playerHouseScene;
+  const onHouseSceneUpdatedRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    onHouseSceneUpdatedRef.current?.();
+  }, [playerHouseScene]);
 
   useEffect(() => {
     const bubbleCanvas = bubbleCanvasRef.current;
@@ -705,7 +731,10 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
     let roads: RoadSegment[] = [];
     let majorRoadIndices: number[] = [];
     let walkRoadIndices: number[] = [];
-    let buildings: BuildingFootprint[] = [];
+    let osmBuildings: BuildingFootprint[] = [];
+    let buildings: BuildingFootprint[] = []; // osmBuildings + player house lot (for NPCs & vehicles)
+    let houseModelFootprint: BuildingFootprint | null = null;
+    let housePathFootprint: BuildingFootprint | null = null;
     let trees: TreeEntity[] = [];
     let npcs: NpcEntity[] = [];
     let vehicles: VehicleEntity[] = [];
@@ -719,6 +748,28 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
     let lastCanvasW = 0;
     let lastCanvasH = 0;
     let lastScanCenterKey = '';
+    let lastRawBuildingFeatCount = 0;
+
+    const rebuildCombinedBuildings = () => {
+      const ex = getHouseExclusionFootprints(houseSceneRef.current);
+      houseModelFootprint = ex.model;
+      housePathFootprint = ex.path;
+      buildings = ex.lot ? [...osmBuildings, ex.lot] : [...osmBuildings];
+    };
+
+    const isBlockedForTree = (lng: number, lat: number): boolean => {
+      // Strictly never inside any OSM building roof/wall (1.5m buffer)
+      if (isPointInsideBuilding(lng, lat, osmBuildings, 1.5)) return true;
+      // Strictly never on the player house model or walls (1.8m buffer)
+      if (houseModelFootprint && isPointInsideBuilding(lng, lat, [houseModelFootprint], 1.8)) {
+        return true;
+      }
+      // Keep front walkway & stepping stones clear (0.8m buffer)
+      if (housePathFootprint && isPointInsideBuilding(lng, lat, [housePathFootprint], 0.8)) {
+        return true;
+      }
+      return false;
+    };
 
     // Cached dynamic WebGL vertex arrays (built per frame, uploaded cleanly in custom layer render)
     const colorVerts: number[] = [];
@@ -999,7 +1050,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       vehicles = nextVehicles;
     };
 
-    const scanViewportFeatures = () => {
+    const scanViewportFeatures = (force = false) => {
       if (isDisposed || !map.isStyleLoaded()) return;
       const z = map.getZoom();
       if (z < SCAN_MIN_ZOOM) {
@@ -1009,6 +1060,7 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         walkRoadIndices = [];
         npcs = [];
         vehicles = [];
+        osmBuildings = [];
         buildings = [];
         activeBubble = null;
         return;
@@ -1016,14 +1068,32 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
 
       const center = map.getCenter();
       const centerKey = `${center.lng.toFixed(3)},${center.lat.toFixed(3)},${z.toFixed(1)}`;
-      if (centerKey === lastScanCenterKey && (trees.length > 0 || roads.length > 0)) {
+      if (!force && centerKey === lastScanCenterKey && (trees.length > 0 || roads.length > 0)) {
         return;
       }
       lastScanCenterKey = centerKey;
 
       let allFeatures: maplibregl.MapGeoJSONFeature[] = [];
+      let dedicatedBuildingFeats: maplibregl.MapGeoJSONFeature[] = [];
       try {
         allFeatures = map.queryRenderedFeatures();
+        const styleLayers = map.getStyle().layers ?? [];
+        const buildingLayerIds = styleLayers
+          .filter((l) => {
+            if (
+              l.id.startsWith('terranoova-player-house-') ||
+              l.id.startsWith('terranoova-tapped-') ||
+              l.id.startsWith('terranoova-suggestion-')
+            ) {
+              return false;
+            }
+            const sl = 'source-layer' in l ? String(l['source-layer'] || '') : '';
+            return sl === 'building' || l.id.startsWith('terranoova-buildings-');
+          })
+          .map((l) => l.id);
+        if (buildingLayerIds.length > 0) {
+          dedicatedBuildingFeats = map.queryRenderedFeatures({ layers: buildingLayerIds });
+        }
       } catch {
         return;
       }
@@ -1049,6 +1119,31 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         'meadow',
       ]);
 
+      // Extract ALL OSM buildings first via dedicated query so roads/labels never crowd out buildings
+      const buildingSource = dedicatedBuildingFeats.length > 0 ? dedicatedBuildingFeats : allFeatures;
+      for (let i = 0; i < buildingSource.length && foundBuildings.length < MAX_BUILDING_POLYS; i++) {
+        const feat = buildingSource[i];
+        if (!feat.geometry) continue;
+        const sourceLayer = feat.sourceLayer || '';
+        if (dedicatedBuildingFeats.length === 0 && sourceLayer !== 'building') continue;
+
+        const polyList: number[][][][] =
+          feat.geometry.type === 'Polygon'
+            ? [feat.geometry.coordinates]
+            : feat.geometry.type === 'MultiPolygon'
+              ? feat.geometry.coordinates
+              : [];
+        for (const rings of polyList) {
+          if (foundBuildings.length >= MAX_BUILDING_POLYS) break;
+          const fp = buildFootprint(rings);
+          if (!fp) continue;
+          const bKey = `${fp.minLng.toFixed(5)},${fp.minLat.toFixed(5)},${fp.maxLng.toFixed(5)},${fp.maxLat.toFixed(5)},${fp.outer.length}`;
+          if (seenBuildingKeys.has(bKey)) continue;
+          seenBuildingKeys.add(bKey);
+          foundBuildings.push(fp);
+        }
+      }
+
       for (let i = 0; i < allFeatures.length; i++) {
         const feat = allFeatures[i];
         const sourceLayer = feat.sourceLayer || '';
@@ -1056,25 +1151,6 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
 
         if (sourceLayer === 'transportation') {
           roadFeats.push(feat);
-          continue;
-        }
-
-        if (sourceLayer === 'building' && foundBuildings.length < MAX_BUILDING_POLYS && feat.geometry) {
-          const polyList: number[][][][] =
-            feat.geometry.type === 'Polygon'
-              ? [feat.geometry.coordinates]
-              : feat.geometry.type === 'MultiPolygon'
-                ? feat.geometry.coordinates
-                : [];
-          for (const rings of polyList) {
-            if (foundBuildings.length >= MAX_BUILDING_POLYS) break;
-            const fp = buildFootprint(rings);
-            if (!fp) continue;
-            const bKey = `${fp.minLng.toFixed(5)},${fp.minLat.toFixed(5)},${fp.maxLng.toFixed(5)}`;
-            if (seenBuildingKeys.has(bKey)) continue;
-            seenBuildingKeys.add(bKey);
-            foundBuildings.push(fp);
-          }
           continue;
         }
 
@@ -1119,13 +1195,15 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
         }
       }
 
-      buildings = foundBuildings;
+      osmBuildings = foundBuildings;
+      lastRawBuildingFeatCount = dedicatedBuildingFeats.length;
+      rebuildCombinedBuildings();
       buildRoadSegments(roadFeats);
 
-      // Re-validate any natural=tree point features strictly against building footprints & roads
+      // Re-validate any natural=tree point features strictly against OSM roofs, player house model/path & roads
       const verifiedTrees: TreeEntity[] = [];
       for (const t of foundTrees) {
-        if (!isPointInsideBuilding(t.lng, t.lat, buildings, 1.0) && !isPointOnAnyRoad(t.lng, t.lat, roads, 0.9)) {
+        if (!isBlockedForTree(t.lng, t.lat) && !isPointOnAnyRoad(t.lng, t.lat, roads, 0.9)) {
           verifiedTrees.push(t);
         }
       }
@@ -1137,8 +1215,8 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       const tryAddTree = (lng: number, lat: number, minGapM = 12): boolean => {
         if (foundTrees.length >= MAX_TREES) return false;
         if (!bounds.contains([lng, lat])) return false;
-        // STRICT: never inside any building polygon (1.2m wall buffer) and never on road asphalt
-        if (isPointInsideBuilding(lng, lat, buildings, 1.2)) return false;
+        // STRICT: never inside any OSM building roof/wall, never on player house model/walkway, never on road asphalt
+        if (isBlockedForTree(lng, lat)) return false;
         if (isPointOnAnyRoad(lng, lat, roads, 1.0)) return false;
 
         for (let k = 0; k < foundTrees.length; k++) {
@@ -1229,12 +1307,59 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       spawnEntities();
     };
 
-    const scheduleScan = () => {
+    const scheduleScan = (force = false) => {
       if (scanTimer !== null) window.clearTimeout(scanTimer);
       scanTimer = window.setTimeout(() => {
         scanTimer = null;
-        scanViewportFeatures();
+        scanViewportFeatures(force);
       }, 220);
+    };
+
+    const handleIdleCheck = () => {
+      if (isDisposed || !map.isStyleLoaded() || map.getZoom() < SCAN_MIN_ZOOM) return;
+      try {
+        const styleLayers = map.getStyle().layers ?? [];
+        const bLayers = styleLayers
+          .filter((l) => {
+            if (l.id.startsWith('terranoova-player-house-')) return false;
+            const sl = 'source-layer' in l ? String(l['source-layer'] || '') : '';
+            return sl === 'building' || l.id.startsWith('terranoova-buildings-');
+          })
+          .map((l) => l.id);
+        if (bLayers.length === 0) return;
+        const currentCount = map.queryRenderedFeatures({ layers: bLayers }).length;
+        // If new building tiles streamed in after zoom/flyTo, rescan so no tree ever stays on a roof
+        if (currentCount > 0 && lastRawBuildingFeatCount === 0) {
+          scheduleScan(true);
+        } else if (
+          currentCount > lastRawBuildingFeatCount * 1.25 &&
+          currentCount - lastRawBuildingFeatCount >= 12
+        ) {
+          scheduleScan(true);
+        }
+      } catch {
+        // ignore during style transitions
+      }
+    };
+
+    onHouseSceneUpdatedRef.current = () => {
+      rebuildCombinedBuildings();
+      if (trees.length > 0) {
+        trees = trees.filter((t) => !isBlockedForTree(t.lng, t.lat));
+      }
+      // Respawn any NPC or vehicle caught inside the newly claimed/updated house lot
+      const isLeft = isLeftHandTraffic(countryRef.current?.code);
+      const exactLaneOffsetM = (isLeft ? -1 : 1) * VEHICLE_LANE_OFFSET_M;
+      for (const npc of npcs) {
+        if (isPointInsideBuilding(npc.lng, npc.lat, buildings, 0.5)) {
+          respawnNpc(npc);
+        }
+      }
+      for (const v of vehicles) {
+        if (isPointInsideBuilding(v.lng, v.lat, buildings, 0.4)) {
+          respawnVehicle(v, exactLaneOffsetM);
+        }
+      }
     };
 
     const respawnNpc = (npc: NpcEntity) => {
@@ -1876,12 +2001,15 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       if (isDisposed || !map.isStyleLoaded()) return;
       if (map.getLayer(CUSTOM_LAYER_ID)) return;
 
-      // Insert right AFTER terranoova-buildings-roof so all 3D buildings populate the depth buffer FIRST!
+      // Insert right AFTER terranoova-player-house-extrusion (or terranoova-buildings-roof)
+      // so all 3D buildings AND the player's house populate the depth buffer FIRST!
       const layers = map.getStyle().layers ?? [];
       let beforeId: string | undefined;
+      const houseExtIdx = layers.findIndex((l) => l.id === 'terranoova-player-house-extrusion');
       const roofIdx = layers.findIndex((l) => l.id === 'terranoova-buildings-roof');
-      if (roofIdx !== -1 && roofIdx + 1 < layers.length) {
-        beforeId = layers[roofIdx + 1].id;
+      const anchorIdx = houseExtIdx !== -1 ? houseExtIdx : roofIdx;
+      if (anchorIdx !== -1 && anchorIdx + 1 < layers.length) {
+        beforeId = layers[anchorIdx + 1].id;
       } else {
         const firstSymbol = layers.find((l) => l.type === 'symbol');
         if (firstSymbol) beforeId = firstSymbol.id;
@@ -1967,11 +2095,14 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
       scanViewportFeatures();
     };
 
+    const handleMoveOrZoom = () => scheduleScan(false);
+
     resizeBubbleCanvas();
     window.addEventListener('resize', resizeBubbleCanvas);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    map.on('moveend', scheduleScan);
-    map.on('zoomend', scheduleScan);
+    map.on('moveend', handleMoveOrZoom);
+    map.on('zoomend', handleMoveOrZoom);
+    map.on('idle', handleIdleCheck);
     map.on('style.load', handleStyleReady);
 
     if (map.isStyleLoaded()) {
@@ -1985,12 +2116,14 @@ export function CityLifeLayer({ map, selectedCountry }: CityLifeLayerProps) {
 
     return () => {
       isDisposed = true;
+      onHouseSceneUpdatedRef.current = null;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (scanTimer !== null) window.clearTimeout(scanTimer);
       window.removeEventListener('resize', resizeBubbleCanvas);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      map.off('moveend', scheduleScan);
-      map.off('zoomend', scheduleScan);
+      map.off('moveend', handleMoveOrZoom);
+      map.off('zoomend', handleMoveOrZoom);
+      map.off('idle', handleIdleCheck);
       map.off('style.load', handleStyleReady);
       try {
         if (map.getLayer(VEHICLE_LAYER_ID)) map.removeLayer(VEHICLE_LAYER_ID);

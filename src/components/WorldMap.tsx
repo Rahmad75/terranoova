@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { Compass, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { Country } from '../data/countries';
@@ -7,8 +7,9 @@ import { CityLifeLayer } from './CityLifeLayer';
 
 import { getHouseLevelDef } from '../data/houseLevels';
 import { resolveTappedBuildingArea } from '../utils/buildingAreaStitcher';
+import { buildPlayerHouseScene, type PlayerHouseScene } from '../utils/houseGeometry';
 import type { PlayerHouse } from '../utils/playerStorage';
-import { scaleRingFromCentroid } from '../utils/polygonArea';
+import { computeBuildingAreaM2, computeRingCentroid } from '../utils/polygonArea';
 import type { TappedBuildingInfo } from './BuildingClaimPopup';
 
 const OPENFREEMAP_LIBERTY_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
@@ -16,10 +17,14 @@ const FACADE_IMAGE_ID = 'terranoova-facade';
 const DEFAULT_CENTER: [number, number] = [108, 6];
 const DEFAULT_ZOOM = 2;
 
+const HOUSE_YARD_SOURCE_ID = 'terranoova-player-house-yard-source';
+const HOUSE_YARD_LAYER_ID = 'terranoova-player-house-yard';
+const HOUSE_YARD_BORDER_SOURCE_ID = 'terranoova-player-house-yard-border-source';
+const HOUSE_YARD_BORDER_LAYER_ID = 'terranoova-player-house-yard-border';
+const HOUSE_PATH_SOURCE_ID = 'terranoova-player-house-path-source';
+const HOUSE_PATH_LAYER_ID = 'terranoova-player-house-path';
 const HOUSE_SOURCE_ID = 'terranoova-player-house-source';
-const HOUSE_WALLS_LAYER_ID = 'terranoova-player-house-walls';
-const HOUSE_TIER_LAYER_ID = 'terranoova-player-house-tier';
-const HOUSE_ROOF_LAYER_ID = 'terranoova-player-house-roof';
+const HOUSE_EXTRUSION_LAYER_ID = 'terranoova-player-house-extrusion';
 const TAPPED_SOURCE_ID = 'terranoova-tapped-building-source';
 const TAPPED_FILL_LAYER_ID = 'terranoova-tapped-building-fill';
 const TAPPED_LINE_LAYER_ID = 'terranoova-tapped-building-line';
@@ -67,6 +72,87 @@ function findFirstSymbolLayerId(map: maplibregl.Map): string | undefined {
     }
   }
   return undefined;
+}
+
+function pointInRingLngLat(lng: number, lat: number, ring: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function getOsmBuildingLayerIds(map: maplibregl.Map): string[] {
+  const layers = map.getStyle().layers ?? [];
+  const ids: string[] = [];
+  for (const layer of layers) {
+    if (
+      layer.id.startsWith('terranoova-player-house-') ||
+      layer.id.startsWith('terranoova-tapped-') ||
+      layer.id.startsWith('terranoova-suggestion-')
+    ) {
+      continue;
+    }
+    const sourceLayer = 'source-layer' in layer ? String(layer['source-layer'] || '') : '';
+    if (sourceLayer === 'building' || layer.id.startsWith('terranoova-buildings-')) {
+      if (layer.type === 'fill' || layer.type === 'fill-extrusion' || layer.type === 'line') {
+        ids.push(layer.id);
+      }
+    }
+  }
+  return ids;
+}
+
+function findLowestBuildingLayerId(map: maplibregl.Map): string | undefined {
+  const layers = map.getStyle().layers ?? [];
+  for (const layer of layers) {
+    const sourceLayer = 'source-layer' in layer ? String(layer['source-layer'] || '') : '';
+    if (
+      layer.type === 'fill-extrusion' &&
+      (sourceLayer === 'building' || layer.id.startsWith('terranoova-buildings-')) &&
+      !layer.id.startsWith('terranoova-player-house-')
+    ) {
+      return layer.id;
+    }
+  }
+  return undefined;
+}
+
+function findInsertBeforeForHouseExtrusion(map: maplibregl.Map): string | undefined {
+  const layers = map.getStyle().layers ?? [];
+  const cityLifeIdx = layers.findIndex((l) => l.id === 'terranoova-city-life-3d');
+  if (cityLifeIdx !== -1) {
+    return layers[cityLifeIdx].id;
+  }
+  const roofIdx = layers.findIndex((l) => l.id === 'terranoova-buildings-roof');
+  if (roofIdx !== -1 && roofIdx + 1 < layers.length) {
+    return layers[roofIdx + 1].id;
+  }
+  return findFirstSymbolLayerId(map);
+}
+
+function findInsertBeforeForHouseGround(map: maplibregl.Map): string | undefined {
+  // Place yard & path above flat 2D building fills, below road labels / 3D extrusions
+  const layers = map.getStyle().layers ?? [];
+  const roadLabelIdx = layers.findIndex(
+    (l) =>
+      l.type === 'symbol' &&
+      (('source-layer' in l && String(l['source-layer'] || '') === 'transportation_name') ||
+        l.id.toLowerCase().includes('road_label') ||
+        l.id.toLowerCase().includes('road-label')),
+  );
+  const base3dId = findLowestBuildingLayerId(map);
+  if (roadLabelIdx !== -1 && base3dId) {
+    const b3dIdx = layers.findIndex((l) => l.id === base3dId);
+    return roadLabelIdx < b3dIdx ? layers[roadLabelIdx].id : base3dId;
+  }
+  return base3dId ?? findFirstSymbolLayerId(map);
 }
 
 function ensureFacadePattern(map: maplibregl.Map): void {
@@ -511,6 +597,25 @@ export function WorldMap({
   houseRef.current = house;
   const selectedCountryRef = useRef(selectedCountry);
   selectedCountryRef.current = selectedCountry;
+  const originalBuildingFiltersRef = useRef<Map<string, maplibregl.FilterSpecification | null>>(new Map());
+  const hiddenOsmMatchRef = useRef<{
+    lotKey: string;
+    filterSignature: string;
+    featureIds: (string | number)[];
+    osmIds: (string | number)[];
+  }>({
+    lotKey: '',
+    filterSignature: '',
+    featureIds: [],
+    osmIds: [],
+  });
+
+  const houseScene = useMemo<PlayerHouseScene | null>(
+    () => (house ? buildPlayerHouseScene(house) : null),
+    [house],
+  );
+  const houseSceneRef = useRef<PlayerHouseScene | null>(houseScene);
+  houseSceneRef.current = houseScene;
 
   const [isLoading, setIsLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -776,9 +881,15 @@ export function WorldMap({
     const h = houseRef.current;
     if (!map || !h) return;
 
+    const targetCenter =
+      houseSceneRef.current?.center ??
+      (Array.isArray(h.footprintRing) && h.footprintRing.length >= 3
+        ? computeRingCentroid(h.footprintRing)
+        : [h.lng, h.lat]);
+
     forced2DRef.current = false;
     map.flyTo({
-      center: [h.lng, h.lat],
+      center: targetCenter,
       zoom: 18.6,
       pitch: 52,
       bearing: -20,
@@ -974,7 +1085,8 @@ export function WorldMap({
     };
   }, [mapInstance, highlightedSuggestion]);
 
-  // Render evolving 3D player house model + "Rumah [username]" marker on the map
+  // Hide matching original OSM building(s), render procedural yard + fence + walkway + house model,
+  // and position clickable "Rumah [username] Lv.x" marker directly above the lot centroid.
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
@@ -982,127 +1094,375 @@ export function WorldMap({
     houseMarkerRef.current?.remove();
     houseMarkerRef.current = null;
 
-    const syncHouse = () => {
+    const lotKey = houseScene
+      ? `${houseScene.center[0].toFixed(6)},${houseScene.center[1].toFixed(6)},${Math.round(houseScene.lotAreaM2)}`
+      : '';
+
+    if (hiddenOsmMatchRef.current.lotKey !== lotKey) {
+      hiddenOsmMatchRef.current = {
+        lotKey,
+        filterSignature: '',
+        featureIds: [],
+        osmIds: [],
+      };
+    }
+
+    const captureOriginalFilters = () => {
+      const osmLayerIds = getOsmBuildingLayerIds(map);
+      for (const layerId of osmLayerIds) {
+        if (!originalBuildingFiltersRef.current.has(layerId)) {
+          try {
+            const current = map.getFilter(layerId) as maplibregl.FilterSpecification | undefined;
+            originalBuildingFiltersRef.current.set(layerId, current ?? null);
+          } catch {
+            originalBuildingFiltersRef.current.set(layerId, null);
+          }
+        }
+      }
+      return osmLayerIds;
+    };
+
+    const restoreOriginalBuildingFilters = () => {
+      originalBuildingFiltersRef.current.forEach((origFilter, layerId) => {
+        if (!map.getLayer(layerId)) return;
+        try {
+          map.setFilter(layerId, origFilter ?? null);
+        } catch {
+          // ignore if style reloading
+        }
+      });
+    };
+
+    const applyOsmBuildingExclusion = (force = false) => {
       if (!map.isStyleLoaded()) return;
 
-      if (!house) {
-        const src = map.getSource(HOUSE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
-        src?.setData({ type: 'FeatureCollection', features: [] });
+      if (!houseScene) {
+        restoreOriginalBuildingFilters();
         return;
       }
 
-      const def = getHouseLevelDef(house.level);
-      const centroid: [number, number] = [house.lng, house.lat];
-      const baseRing = scaleRingFromCentroid(house.footprintRing, centroid, def.scale);
-      const tierRing = scaleRingFromCentroid(house.footprintRing, centroid, def.scale * 0.68);
-      const roofRing = scaleRingFromCentroid(
-        house.footprintRing,
-        centroid,
-        def.scale * (def.hasUpperTier ? 0.72 : 1.1),
-      );
+      const osmLayerIds = captureOriginalFilters();
+      if (osmLayerIds.length === 0) return;
 
-      const features: Array<{
-        type: 'Feature';
-        properties: { part: string; color: string; base: number; height: number };
-        geometry: { type: 'Polygon'; coordinates: [number, number][][] };
-      }> = [
-        {
-          type: 'Feature',
-          properties: {
-            part: 'wall',
-            color: def.wallColor,
-            base: 0,
-            height: def.wallHeightM,
-          },
-          geometry: { type: 'Polygon', coordinates: [baseRing] },
-        },
-        {
-          type: 'Feature',
-          properties: {
-            part: 'roof',
-            color: def.roofColor,
-            base: def.hasUpperTier ? def.wallHeightM + def.wallHeightM * 0.36 : def.wallHeightM,
-            height:
-              (def.hasUpperTier ? def.wallHeightM + def.wallHeightM * 0.36 : def.wallHeightM) +
-              def.roofHeightM,
-          },
-          geometry: { type: 'Polygon', coordinates: [roofRing] },
-        },
-      ];
+      // Scan rendered OSM buildings near the house lot to catch buildings whose corners slightly exceed padded lot
+      const featIdSet = new Set<string | number>(hiddenOsmMatchRef.current.featureIds);
+      const osmIdSet = new Set<string | number>(hiddenOsmMatchRef.current.osmIds);
 
-      if (def.hasUpperTier) {
-        features.push({
-          type: 'Feature',
-          properties: {
-            part: 'tier',
-            color: def.trimColor,
-            base: def.wallHeightM,
-            height: def.wallHeightM + def.wallHeightM * 0.36,
-          },
-          geometry: { type: 'Polygon', coordinates: [tierRing] },
-        });
+      if (map.getZoom() >= 13.5) {
+        try {
+          const candidates = map.queryRenderedFeatures({ layers: osmLayerIds });
+          for (let i = 0; i < candidates.length; i++) {
+            const feat = candidates[i];
+            if (!feat.geometry || (feat.geometry.type !== 'Polygon' && feat.geometry.type !== 'MultiPolygon')) {
+              continue;
+            }
+            const parsed = computeBuildingAreaM2(feat.geometry);
+            if (!parsed) continue;
+
+            // Match if the building's centroid sits inside the player's lot,
+            // OR >= 60% of its vertices sit inside the padded lot with compatible footprint size.
+            let matched = pointInRingLngLat(parsed.centroid[0], parsed.centroid[1], houseScene.lotRing);
+            if (!matched && parsed.outerRing.length >= 3) {
+              let insideVerts = 0;
+              const totalVerts =
+                parsed.outerRing.length > 1 &&
+                parsed.outerRing[0][0] === parsed.outerRing[parsed.outerRing.length - 1][0] &&
+                parsed.outerRing[0][1] === parsed.outerRing[parsed.outerRing.length - 1][1]
+                  ? parsed.outerRing.length - 1
+                  : parsed.outerRing.length;
+              for (let v = 0; v < totalVerts; v++) {
+                if (pointInRingLngLat(parsed.outerRing[v][0], parsed.outerRing[v][1], houseScene.paddedLotRing)) {
+                  insideVerts++;
+                }
+              }
+              if (
+                totalVerts > 0 &&
+                insideVerts / totalVerts >= 0.6 &&
+                parsed.areaM2 >= houseScene.lotAreaM2 * 0.15 &&
+                parsed.areaM2 <= houseScene.lotAreaM2 * 3.5
+              ) {
+                matched = true;
+              }
+            }
+
+            if (matched) {
+              if (
+                (typeof feat.id === 'number' && Number.isFinite(feat.id)) ||
+                (typeof feat.id === 'string' && feat.id.trim().length > 0)
+              ) {
+                featIdSet.add(feat.id);
+              }
+              const props = (feat.properties || {}) as Record<string, unknown>;
+              const rawOsmId = props.osm_id;
+              if (
+                (typeof rawOsmId === 'number' && Number.isFinite(rawOsmId)) ||
+                (typeof rawOsmId === 'string' && rawOsmId.trim().length > 0)
+              ) {
+                osmIdSet.add(rawOsmId);
+              }
+            }
+          }
+        } catch {
+          // Safe ignore during style rebuild
+        }
       }
 
-      const data = { type: 'FeatureCollection' as const, features };
-      const existing = map.getSource(HOUSE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
-      if (existing) {
-        existing.setData(data);
-      } else {
+      const featureIds = Array.from(featIdSet);
+      const osmIds = Array.from(osmIdSet);
+      const sig = `${lotKey}|${featureIds.join(',')}|${osmIds.join(',')}|${osmLayerIds.length}`;
+      if (!force && sig === hiddenOsmMatchRef.current.filterSignature) {
+        return;
+      }
+
+      hiddenOsmMatchRef.current = {
+        lotKey,
+        filterSignature: sig,
+        featureIds,
+        osmIds,
+      };
+
+      const filterToExpression = (
+        f: maplibregl.FilterSpecification,
+      ): maplibregl.ExpressionSpecification => {
+        if (!Array.isArray(f) || f.length === 0) return f as maplibregl.ExpressionSpecification;
+        const op = f[0];
+        if (op === 'all' || op === 'any') {
+          return [
+            op,
+            ...(f.slice(1) as maplibregl.FilterSpecification[]).map(filterToExpression),
+          ] as maplibregl.ExpressionSpecification;
+        }
+        if (op === 'none') {
+          return [
+            '!',
+            [
+              'any',
+              ...(f.slice(1) as maplibregl.FilterSpecification[]).map(filterToExpression),
+            ],
+          ] as maplibregl.ExpressionSpecification;
+        }
+        if (op === 'has' && f.length === 2 && typeof f[1] === 'string') {
+          return ['has', f[1]];
+        }
+        if (op === '!has' && f.length === 2 && typeof f[1] === 'string') {
+          return ['!', ['has', f[1]]];
+        }
+        if (
+          (op === '==' || op === '!=' || op === '<' || op === '<=' || op === '>' || op === '>=') &&
+          f.length === 3 &&
+          typeof f[1] === 'string'
+        ) {
+          return [op, ['get', f[1]], f[2]] as maplibregl.ExpressionSpecification;
+        }
+        if ((op === 'in' || op === '!in') && f.length >= 2 && typeof f[1] === 'string') {
+          const vals = f.slice(2);
+          const inExpr = ['in', ['get', f[1]], ['literal', vals]] as maplibregl.ExpressionSpecification;
+          return op === '!in' ? (['!', inExpr] as maplibregl.ExpressionSpecification) : inExpr;
+        }
+        return f as maplibregl.ExpressionSpecification;
+      };
+
+      const withinClause: maplibregl.ExpressionSpecification = [
+        '!',
+        [
+          'within',
+          {
+            type: 'Polygon',
+            coordinates: [houseScene.paddedLotRing],
+          },
+        ],
+      ];
+
+      const idClauses: maplibregl.ExpressionSpecification[] = [];
+      for (const fid of featureIds) {
+        idClauses.push(['!=', ['id'], fid]);
+      }
+      for (const oid of osmIds) {
+        idClauses.push(['!=', ['get', 'osm_id'], oid]);
+      }
+
+      for (const layerId of osmLayerIds) {
+        const origFilter = originalBuildingFiltersRef.current.get(layerId) ?? null;
+        const origExpr = origFilter ? filterToExpression(origFilter) : null;
+        const clausesWithWithin: maplibregl.ExpressionSpecification[] = [];
+        if (origExpr) clausesWithWithin.push(origExpr);
+        clausesWithWithin.push(withinClause, ...idClauses);
+
+        const combinedFilter: maplibregl.FilterSpecification =
+          clausesWithWithin.length === 1
+            ? clausesWithWithin[0]
+            : (['all', ...clausesWithWithin] as maplibregl.ExpressionSpecification);
+
         try {
-          map.addSource(HOUSE_SOURCE_ID, { type: 'geojson', data });
-          map.addLayer({
-            id: HOUSE_WALLS_LAYER_ID,
-            type: 'fill-extrusion',
-            source: HOUSE_SOURCE_ID,
-            filter: ['==', ['get', 'part'], 'wall'],
-            minzoom: 13,
-            paint: {
-              'fill-extrusion-color': ['get', 'color'],
-              'fill-extrusion-base': ['get', 'base'],
-              'fill-extrusion-height': ['get', 'height'],
-              'fill-extrusion-opacity': 0.98,
-            },
-          });
-          map.addLayer({
-            id: HOUSE_TIER_LAYER_ID,
-            type: 'fill-extrusion',
-            source: HOUSE_SOURCE_ID,
-            filter: ['==', ['get', 'part'], 'tier'],
-            minzoom: 13,
-            paint: {
-              'fill-extrusion-color': ['get', 'color'],
-              'fill-extrusion-base': ['get', 'base'],
-              'fill-extrusion-height': ['get', 'height'],
-              'fill-extrusion-opacity': 0.98,
-            },
-          });
-          map.addLayer({
-            id: HOUSE_ROOF_LAYER_ID,
-            type: 'fill-extrusion',
-            source: HOUSE_SOURCE_ID,
-            filter: ['==', ['get', 'part'], 'roof'],
-            minzoom: 13,
-            paint: {
-              'fill-extrusion-color': ['get', 'color'],
-              'fill-extrusion-base': ['get', 'base'],
-              'fill-extrusion-height': ['get', 'height'],
-              'fill-extrusion-opacity': 0.98,
-            },
-          });
+          map.setFilter(layerId, combinedFilter);
         } catch {
-          // Ignore if style reloading
+          // Fallback if a particular layer rejects ['within', ...]
+          if (idClauses.length > 0) {
+            const fallbackClauses: maplibregl.ExpressionSpecification[] = [];
+            if (origExpr) fallbackClauses.push(origExpr);
+            fallbackClauses.push(...idClauses);
+            const fallbackFilter: maplibregl.FilterSpecification =
+              fallbackClauses.length === 1
+                ? fallbackClauses[0]
+                : (['all', ...fallbackClauses] as maplibregl.ExpressionSpecification);
+            try {
+              map.setFilter(layerId, fallbackFilter);
+            } catch {
+              // ignore
+            }
+          }
         }
       }
     };
 
-    if (map.isStyleLoaded()) {
-      syncHouse();
-    } else {
-      map.once('load', syncHouse);
-    }
-    map.on('style.load', syncHouse);
+    const syncHouse = (forceFilter = false) => {
+      if (!map.isStyleLoaded()) return;
 
-    if (house) {
+      const emptyFc = { type: 'FeatureCollection' as const, features: [] };
+
+      if (!houseScene) {
+        (map.getSource(HOUSE_YARD_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+        (map.getSource(HOUSE_YARD_BORDER_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+        (map.getSource(HOUSE_PATH_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+        (map.getSource(HOUSE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined)?.setData(emptyFc);
+        restoreOriginalBuildingFilters();
+        return;
+      }
+
+      const yardData = { type: 'FeatureCollection' as const, features: houseScene.yardFeatures };
+      const yardBorderData = { type: 'FeatureCollection' as const, features: houseScene.yardBorderFeatures };
+      const pathData = { type: 'FeatureCollection' as const, features: houseScene.pathFeatures };
+      const extrusionData = { type: 'FeatureCollection' as const, features: houseScene.extrusionFeatures };
+
+      const beforeGroundId = findInsertBeforeForHouseGround(map);
+      const beforeExtrusionId = findInsertBeforeForHouseExtrusion(map);
+
+      try {
+        // 1. Light-green yard grass following footprintRing
+        const existingYard = map.getSource(HOUSE_YARD_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        if (existingYard) {
+          existingYard.setData(yardData);
+        } else {
+          map.addSource(HOUSE_YARD_SOURCE_ID, { type: 'geojson', data: yardData });
+          map.addLayer(
+            {
+              id: HOUSE_YARD_LAYER_ID,
+              type: 'fill',
+              source: HOUSE_YARD_SOURCE_ID,
+              minzoom: 13,
+              paint: {
+                'fill-color': ['get', 'color'],
+                'fill-opacity': 0.96,
+              },
+            },
+            beforeGroundId,
+          );
+        }
+
+        // 2. Crisp lawn border line around lot
+        const existingBorder = map.getSource(HOUSE_YARD_BORDER_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        if (existingBorder) {
+          existingBorder.setData(yardBorderData);
+        } else {
+          map.addSource(HOUSE_YARD_BORDER_SOURCE_ID, { type: 'geojson', data: yardBorderData });
+          map.addLayer(
+            {
+              id: HOUSE_YARD_BORDER_LAYER_ID,
+              type: 'line',
+              source: HOUSE_YARD_BORDER_SOURCE_ID,
+              minzoom: 14,
+              paint: {
+                'line-color': '#6ea84f',
+                'line-width': 1.4,
+                'line-opacity': 0.9,
+              },
+            },
+            beforeGroundId,
+          );
+        }
+
+        // 3. Walkway & stepping stones from gate edge to house front door
+        const existingPath = map.getSource(HOUSE_PATH_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        if (existingPath) {
+          existingPath.setData(pathData);
+        } else {
+          map.addSource(HOUSE_PATH_SOURCE_ID, { type: 'geojson', data: pathData });
+          map.addLayer(
+            {
+              id: HOUSE_PATH_LAYER_ID,
+              type: 'fill',
+              source: HOUSE_PATH_SOURCE_ID,
+              minzoom: 14,
+              paint: {
+                'fill-color': ['get', 'color'],
+                'fill-opacity': 0.98,
+              },
+            },
+            beforeGroundId,
+          );
+        }
+
+        // 4. Lightweight 3D fence + procedural house model (1 draw call)
+        const existingModel = map.getSource(HOUSE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+        if (existingModel) {
+          existingModel.setData(extrusionData);
+        } else {
+          map.addSource(HOUSE_SOURCE_ID, { type: 'geojson', data: extrusionData });
+          map.addLayer(
+            {
+              id: HOUSE_EXTRUSION_LAYER_ID,
+              type: 'fill-extrusion',
+              source: HOUSE_SOURCE_ID,
+              minzoom: 13,
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.99,
+                'fill-extrusion-vertical-gradient': true,
+              },
+            },
+            beforeExtrusionId,
+          );
+        }
+
+        // Keep player house 3D extrusion cleanly right before CityLifeLayer 3D depth pass
+        if (map.getLayer(HOUSE_EXTRUSION_LAYER_ID) && map.getLayer('terranoova-city-life-3d')) {
+          map.moveLayer(HOUSE_EXTRUSION_LAYER_ID, 'terranoova-city-life-3d');
+        }
+      } catch {
+        // Ignore if style reloading
+      }
+
+      applyOsmBuildingExclusion(forceFilter);
+    };
+
+    const handleStyleReload = () => {
+      originalBuildingFiltersRef.current.clear();
+      hiddenOsmMatchRef.current.filterSignature = '';
+      syncHouse(true);
+    };
+
+    let excludeTimer: number | null = null;
+    const scheduleExclusionCheck = () => {
+      if (!houseScene) return;
+      if (excludeTimer !== null) window.clearTimeout(excludeTimer);
+      excludeTimer = window.setTimeout(() => {
+        excludeTimer = null;
+        applyOsmBuildingExclusion(false);
+      }, 180);
+    };
+
+    if (map.isStyleLoaded()) {
+      syncHouse(true);
+    } else {
+      map.once('load', () => syncHouse(true));
+    }
+    map.on('style.load', handleStyleReload);
+    map.on('moveend', scheduleExclusionCheck);
+    map.on('idle', scheduleExclusionCheck);
+
+    if (house && houseScene) {
       const def = getHouseLevelDef(house.level);
       const labelEl = document.createElement('div');
       labelEl.style.cssText =
@@ -1135,7 +1495,7 @@ export function WorldMap({
       pill.appendChild(lvl);
 
       const stem = document.createElement('div');
-      stem.style.cssText = 'width:2px;height:12px;background:#059669;opacity:0.85;pointer-events:none;';
+      stem.style.cssText = 'width:2px;height:14px;background:#059669;opacity:0.85;pointer-events:none;';
 
       labelEl.appendChild(pill);
       labelEl.appendChild(stem);
@@ -1144,16 +1504,19 @@ export function WorldMap({
         element: labelEl,
         anchor: 'bottom',
       })
-        .setLngLat([house.lng, house.lat])
+        .setLngLat(houseScene.center)
         .addTo(map);
     }
 
     return () => {
-      map.off('style.load', syncHouse);
+      if (excludeTimer !== null) window.clearTimeout(excludeTimer);
+      map.off('style.load', handleStyleReload);
+      map.off('moveend', scheduleExclusionCheck);
+      map.off('idle', scheduleExclusionCheck);
       houseMarkerRef.current?.remove();
       houseMarkerRef.current = null;
     };
-  }, [mapInstance, house, ktpUsername]);
+  }, [mapInstance, house, houseScene, ktpUsername]);
 
   const handleZoomIn = useCallback(() => {
     mapRef.current?.zoomIn({ duration: 280 });
@@ -1193,7 +1556,11 @@ export function WorldMap({
   return (
     <div className="relative w-full h-full bg-[#dceef8]">
       <div ref={containerRef} className="w-full h-full" />
-      <CityLifeLayer map={mapInstance} selectedCountry={selectedCountry} />
+      <CityLifeLayer
+        map={mapInstance}
+        selectedCountry={selectedCountry}
+        playerHouseScene={houseScene}
+      />
 
       {/* Right-side floating map controls */}
       <div className="fixed right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
