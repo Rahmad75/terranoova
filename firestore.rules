@@ -144,6 +144,20 @@ service cloud.firestore {
         && tv.landmark is bool;
     }
 
+    function isValidStatus(st) {
+      return st is map
+        && st.keys().hasAll(['energy', 'health', 'social', 'lastAt', 'cooldowns'])
+        && st.keys().hasOnly(['energy', 'health', 'social', 'lastAt', 'cooldowns'])
+        && st.energy is number && st.energy >= 0 && st.energy <= 100
+        && st.health is number && st.health >= 0 && st.health <= 100
+        && st.social is number && st.social >= 0 && st.social <= 100
+        && st.lastAt is number && st.lastAt >= 0
+        && st.cooldowns is map && st.cooldowns.size() <= 10
+        && (!('rest' in st.cooldowns) || (st.cooldowns.rest is number && st.cooldowns.rest >= 0))
+        && (!('walk' in st.cooldowns) || (st.cooldowns.walk is number && st.cooldowns.walk >= 0))
+        && (!('chat' in st.cooldowns) || (st.cooldowns.chat is number && st.cooldowns.chat >= 0));
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -192,6 +206,7 @@ service cloud.firestore {
           'educationMajor',
           'almamater',
           'titleVisibility',
+          'status',
           'createdAt',
           'updatedAt'
         ])
@@ -224,6 +239,7 @@ service cloud.firestore {
         && (!('educationMajor' in data) || (data.educationMajor == null || (data.educationMajor is string && data.educationMajor in ['kesehatan', 'teknik', 'ekonomi', 'hukum', 'pendidikan', 'pertanian', 'teknologi', 'seni'])))
         && (!('almamater' in data) || (data.almamater == null || (data.almamater is string && data.almamater.size() >= 1 && data.almamater.size() <= 120)))
         && (!('titleVisibility' in data) || isValidTitleVisibility(data.titleVisibility))
+        && (!('status' in data) || isValidStatus(data.status))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -352,8 +368,10 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'updatedAt'])
           // Action: Update title visibility preferences
           || incoming().diff(existing()).affectedKeys().hasOnly(['titleVisibility', 'updatedAt'])
+          // Action: Initialize/decay/refill player status (energy, health, social, lastAt, cooldowns)
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           // Action: Safe per-field cloud + local backfill merge on login
-          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'updatedAt'])
         );
 
       allow delete: if false;

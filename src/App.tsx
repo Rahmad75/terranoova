@@ -60,6 +60,15 @@ import {
   type TitleVisibility,
   type TitleVisibilityKey,
 } from './data/titles';
+import {
+  applyStatusDecay,
+  DEFAULT_PLAYER_STATUS,
+  formatStatusCooldown,
+  getMoodInfo,
+  STATUS_ACTIONS,
+  type PlayerStatus,
+  type StatusActionId,
+} from './data/status';
 import { auth } from './firebase';
 import {
   claimDiplomaInCloud,
@@ -76,9 +85,11 @@ import {
   logAllLocalStorageKeys,
   markLegacyDataMigrated,
   mergeCloudAndLocalState,
+  performStatusActionInCloud,
   readLegacyLocalBundle,
   readMigrationFlag,
   safeMergeUserToCloud,
+  savePlayerStatusInCloud,
   saveTitleVisibilityInCloud,
   startJobShiftInCloud,
   submitLessonPointsInCloud,
@@ -155,6 +166,8 @@ export default function App() {
   const [jobSkills, setJobSkills] = useState<JobSkillsMap>({});
   const [education, setEducation] = useState<EducationState>(DEFAULT_EDUCATION_STATE);
   const [titleVisibility, setTitleVisibility] = useState<TitleVisibility>(DEFAULT_TITLE_VISIBILITY);
+  const [playerStatus, setPlayerStatus] = useState<PlayerStatus>(DEFAULT_PLAYER_STATUS);
+  const [focusStatusTrigger, setFocusStatusTrigger] = useState(0);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -188,6 +201,8 @@ export default function App() {
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
   const hydratedHouseRef = useRef<PlayerHouse | null>(null);
   hydratedHouseRef.current = house;
+  const playerStatusRef = useRef<PlayerStatus>(playerStatus);
+  playerStatusRef.current = playerStatus;
 
   // Auth gate & Firestore hydration + one-time legacy localStorage migration
   useEffect(() => {
@@ -210,6 +225,8 @@ export default function App() {
         setJobSkills({});
         setEducation(DEFAULT_EDUCATION_STATE);
         setTitleVisibility(DEFAULT_TITLE_VISIBILITY);
+        setPlayerStatus(DEFAULT_PLAYER_STATUS);
+        setFocusStatusTrigger(0);
         setIsOnboardingOpen(false);
         setOnboardingDefaults({});
         pendingLegacyRef.current = null;
@@ -285,9 +302,14 @@ export default function App() {
           setJobSkills(finalState.work.jobSkills);
           setEducation(finalState.education);
           setTitleVisibility(finalState.titleVisibility);
+          setPlayerStatus(finalState.status);
           setIsOnboardingOpen(false);
           if (!flag) {
             markLegacyDataMigrated(user.uid, 'cloud_loaded', finalState.ktp.username);
+          }
+          // Auto-initialize or persist decayed status (energy/health/social/lastAt) via merge: true
+          if (finalState.statusNeedsInit) {
+            void savePlayerStatusInCloud(user.uid, finalState.status).catch(() => {});
           }
           // Auto-initialize wallet with balance 0 for older accounts without overwriting existing data
           if (finalState.work.walletNeedsInit) {
@@ -341,6 +363,7 @@ export default function App() {
               setJobSkills(migrated.state.work.jobSkills);
               setEducation(migrated.state.education);
               setTitleVisibility(migrated.state.titleVisibility);
+              setPlayerStatus(migrated.state.status);
               setIsOnboardingOpen(false);
               if (migrated.state.house) {
                 void syncPublicHouseToCloud(
@@ -502,6 +525,7 @@ export default function App() {
             setJobSkills(existing.work.jobSkills);
             setEducation(existing.education);
             setTitleVisibility(existing.titleVisibility);
+            setPlayerStatus(existing.status);
             markLegacyDataMigrated(authUser.uid);
             pendingLegacyRef.current = null;
             return { ok: true };
@@ -534,6 +558,7 @@ export default function App() {
         setJobSkills(result.state.work.jobSkills);
         setEducation(result.state.education);
         setTitleVisibility(result.state.titleVisibility);
+        setPlayerStatus(result.state.status);
         return { ok: true };
       } catch (err) {
         console.error('[Terranoova Migration Debug] Gagal menyimpan KTP:', err);
@@ -1269,6 +1294,65 @@ export default function App() {
     [authUser, ktp],
   );
 
+  // Perbarui penurunan status secara real-time tiap menit selama pemain bermain
+  useEffect(() => {
+    if (!authUser || !ktp) return;
+    const uid = authUser.uid;
+    const timer = window.setInterval(() => {
+      const current = playerStatusRef.current;
+      if (current.lastAt <= 0) return;
+      const decayed = applyStatusDecay(current, Date.now());
+      if (decayed.changed) {
+        setPlayerStatus(decayed.status);
+        void savePlayerStatusInCloud(uid, decayed.status).catch(() => {});
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [authUser, ktp]);
+
+  const handleOpenStatusFromTopBar = useCallback(() => {
+    setIsChatOpen(false);
+    setIsWorldSheetOpen(false);
+    setIsJobsOpen(false);
+    setIsGajikuOpen(false);
+    setIsBelajarOpen(false);
+    setIsGelarOpen(false);
+    setIsHouseOpen(false);
+    clearBuildingPopup();
+    setIsProfileOpen(true);
+    setFocusStatusTrigger((n) => n + 1);
+  }, [clearBuildingPopup]);
+
+  const handlePerformStatusAction = useCallback(
+    async (actionId: StatusActionId) => {
+      if (!authUser || !ktp) {
+        setIsProfileOpen(false);
+        setIsOnboardingOpen(true);
+        return;
+      }
+      try {
+        const res = await performStatusActionInCloud(authUser.uid, actionId);
+        if (!res.ok) {
+          if (res.status) setPlayerStatus(res.status);
+          if (res.reason === 'house_required') {
+            setNotice('Butuh rumah dulu untuk istirahat di rumah.');
+          } else if (res.reason === 'cooldown') {
+            const label = STATUS_ACTIONS[actionId].label;
+            const wait = formatStatusCooldown(res.remainingMs ?? 0);
+            setNotice(`${label} masih cooldown (${wait}).`);
+          }
+          return;
+        }
+        setPlayerStatus(res.status);
+        const def = STATUS_ACTIONS[actionId];
+        setNotice(`${def.label} berhasil! ${def.rewardSummary}.`);
+      } catch {
+        setNotice('Gagal memperbarui status. Periksa koneksi internetmu.');
+      }
+    },
+    [authUser, ktp],
+  );
+
   const handleSelectTab = useCallback(
     (tab: NavTabId) => {
       if (tab === 'dunia') {
@@ -1318,6 +1402,12 @@ export default function App() {
   const effectiveWalletCurrency = ktp
     ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode))
     : 'USD';
+
+  const moodInfo = useMemo(() => getMoodInfo(playerStatus), [playerStatus]);
+  const jobPlayerStatus = useMemo(
+    () => ({ energy: playerStatus.energy, mood: moodInfo.value }),
+    [playerStatus.energy, moodInfo.value],
+  );
 
   const visibleTitlesSummary = useMemo(() => {
     if (!ktp) return null;
@@ -1424,9 +1514,11 @@ export default function App() {
         level={progress.level}
         walletAmount={walletAmount}
         walletCurrency={ktp ? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)) : null}
+        energy={ktp ? playerStatus.energy : undefined}
         onResetWorld={handleResetWorld}
         onOpenWorldSheet={handleOpenWorldSheet}
         onOpenContinentSheet={handleOpenContinentSheet}
+        onOpenStatus={handleOpenStatusFromTopBar}
       />
 
       {/* Subtle transient notice */}
@@ -1576,6 +1668,14 @@ export default function App() {
         activeShift={activeShift}
         activeSubMenu={lastProfileSubMenu}
         visibleTitlesSummary={visibleTitlesSummary}
+        playerStatus={playerStatus}
+        hasHouse={Boolean(house)}
+        focusStatusTrigger={focusStatusTrigger}
+        onPerformStatusAction={handlePerformStatusAction}
+        onRequestKtp={() => {
+          setIsProfileOpen(false);
+          setIsOnboardingOpen(true);
+        }}
         onClose={() => setIsProfileOpen(false)}
         onSelectCountry={handleSelectCountry}
         onOpenWorldSheet={handleOpenWorldSheet}
@@ -1596,6 +1696,7 @@ export default function App() {
         walletAmount={walletAmount}
         activeShift={activeShift}
         jobSkills={jobSkills}
+        playerStatus={jobPlayerStatus}
         onClose={() => setIsJobsOpen(false)}
         onStartShift={handleStartShift}
         onClaimShift={handleClaimShift}

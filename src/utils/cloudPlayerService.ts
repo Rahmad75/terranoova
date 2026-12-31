@@ -63,6 +63,16 @@ import {
   sanitizeTitleVisibility,
   type TitleVisibility,
 } from '../data/titles';
+import {
+  applyStatusActionReward,
+  applyStatusDecay,
+  createInitialPlayerStatus,
+  getActionCooldownRemainingMs,
+  sanitizePlayerStatus,
+  STATUS_ACTIONS,
+  type PlayerStatus,
+  type StatusActionId,
+} from '../data/status';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -170,6 +180,7 @@ export interface CloudUserDoc {
   educationMajor?: EducationMajorId | null;
   almamater?: string | null;
   titleVisibility?: TitleVisibility;
+  status?: PlayerStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -189,6 +200,8 @@ export interface HydratedPlayerState {
   work: WorkState;
   education: EducationState;
   titleVisibility: TitleVisibility;
+  status: PlayerStatus;
+  statusNeedsInit?: boolean;
   houseTimerCompleted?: boolean;
 }
 
@@ -499,6 +512,9 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       : 0;
   const activeShift = sanitizeActiveShift(docData.activeShift);
   const jobSkills = sanitizeJobSkills(docData.jobSkills);
+  const nowMs = Date.now();
+  const parsedStatus = sanitizePlayerStatus(docData.status, nowMs);
+  const decayedStatus = applyStatusDecay(parsedStatus.status, nowMs);
 
   return {
     ktp: {
@@ -525,6 +541,8 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
     },
     education: sanitizeEducationState(docData),
     titleVisibility: sanitizeTitleVisibility(docData.titleVisibility),
+    status: decayedStatus.status,
+    statusNeedsInit: parsedStatus.isMissing || decayedStatus.changed,
     houseTimerCompleted,
   };
 }
@@ -799,6 +817,7 @@ export async function createCloudProfileWithUsername(params: {
       );
 
       const initialWalletCurrency = getCountryCurrencyCode(countryCode);
+      const initialStatus = createInitialPlayerStatus(Date.now());
       tx.set(
         userRef,
         {
@@ -829,6 +848,7 @@ export async function createCloudProfileWithUsername(params: {
           educationMajor: null,
           almamater: null,
           titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
+          status: initialStatus,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -869,6 +889,8 @@ export async function createCloudProfileWithUsername(params: {
         },
         education: { ...DEFAULT_EDUCATION_STATE },
         titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
+        status: createInitialPlayerStatus(Date.now()),
+        statusNeedsInit: false,
       },
     };
   } catch (error) {
@@ -1063,6 +1085,8 @@ export function mergeCloudAndLocalState(
       work: cloudState.work,
       education: cloudState.education,
       titleVisibility: cloudState.titleVisibility,
+      status: cloudState.status,
+      statusNeedsInit: cloudState.statusNeedsInit,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -1669,6 +1693,95 @@ export async function saveTitleVisibilityInCloud(
       { merge: true },
     );
     return sanitized;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function savePlayerStatusInCloud(
+  uid: string,
+  rawStatus: PlayerStatus,
+): Promise<PlayerStatus> {
+  const path = `users/${uid}`;
+  const nowMs = Date.now();
+  const { status: sanitized } = sanitizePlayerStatus(rawStatus, nowMs);
+  try {
+    await setDoc(
+      doc(db, 'users', uid),
+      {
+        status: sanitized,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return sanitized;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type PerformStatusActionResult =
+  | { ok: true; status: PlayerStatus; actionId: StatusActionId }
+  | {
+      ok: false;
+      reason: 'cooldown' | 'house_required' | 'no_profile';
+      status?: PlayerStatus;
+      remainingMs?: number;
+    };
+
+export async function performStatusActionInCloud(
+  uid: string,
+  actionId: StatusActionId,
+): Promise<PerformStatusActionResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const actionDef = STATUS_ACTIONS[actionId];
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+
+      const hasHouse = Boolean(data.firstHouse && isValidCloudHouseDoc(data.firstHouse));
+      if (actionDef.requiresHouse && !hasHouse) {
+        const nowMs = Date.now();
+        const { status: current } = sanitizePlayerStatus(data.status, nowMs);
+        return {
+          ok: false,
+          reason: 'house_required',
+          status: applyStatusDecay(current, nowMs).status,
+        } as const;
+      }
+
+      const nowMs = Date.now();
+      const { status: rawCurrent } = sanitizePlayerStatus(data.status, nowMs);
+      const remainingMs = getActionCooldownRemainingMs(rawCurrent, actionId, nowMs);
+      if (remainingMs > 0) {
+        return {
+          ok: false,
+          reason: 'cooldown',
+          status: applyStatusDecay(rawCurrent, nowMs).status,
+          remainingMs,
+        } as const;
+      }
+
+      const nextStatus = applyStatusActionReward(rawCurrent, actionId, nowMs);
+      tx.set(
+        userRef,
+        {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true,
+        status: nextStatus,
+        actionId,
+      } as const;
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

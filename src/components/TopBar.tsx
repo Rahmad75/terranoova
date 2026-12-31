@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ChevronRight, Globe2, Wallet, X } from 'lucide-react';
+import { ChevronRight, Globe2, Wallet, X, Zap } from 'lucide-react';
 import type { ContinentMeta, Country } from '../data/countries';
 import { formatWalletAmount } from '../data/jobs';
+import { LOW_ENERGY_THRESHOLD } from '../data/status';
 
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -17,9 +18,11 @@ interface TopBarProps {
   level?: number;
   walletAmount?: number;
   walletCurrency?: string | null;
+  energy?: number;
   onResetWorld: () => void;
   onOpenWorldSheet: () => void;
   onOpenContinentSheet: (continentId: ContinentMeta['id']) => void;
+  onOpenStatus?: () => void;
 }
 
 function GoldCoinIcon() {
@@ -53,9 +56,11 @@ export function TopBar({
   level = 1,
   walletAmount = 0,
   walletCurrency = null,
+  energy,
   onResetWorld,
   onOpenWorldSheet,
   onOpenContinentSheet,
+  onOpenStatus,
 }: TopBarProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
 
@@ -114,18 +119,46 @@ export function TopBar({
             </div>
           </div>
 
-          {walletCurrency && (
-            <div className="flex items-center justify-end pt-1 border-t border-slate-100/90 pr-1">
-              <div
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200/70 whitespace-nowrap"
-                aria-label={`Dompet ${formatWalletAmount(walletAmount, walletCurrency)}`}
-              >
-                <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
-                <span className="text-[10.5px] font-bold text-emerald-700">Dompet</span>
-                <span className="text-[11.5px] font-extrabold text-emerald-950 tabular-nums">
-                  {formatWalletAmount(walletAmount, walletCurrency)}
-                </span>
-              </div>
+          {(walletCurrency || typeof energy === 'number') && (
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100/90 px-0.5">
+              {typeof energy === 'number' ? (() => {
+                const roundedEnergy = Math.max(0, Math.min(100, Math.round(energy)));
+                const isLow = roundedEnergy < LOW_ENERGY_THRESHOLD;
+                const isMid = roundedEnergy >= LOW_ENERGY_THRESHOLD && roundedEnergy <= 50;
+                const toneClasses = isLow
+                  ? 'bg-rose-50 border-rose-200/80 text-rose-700 hover:bg-rose-100/80'
+                  : isMid
+                    ? 'bg-amber-50 border-amber-200/80 text-amber-800 hover:bg-amber-100/80'
+                    : 'bg-emerald-50 border-emerald-200/70 text-emerald-700 hover:bg-emerald-100/80';
+                return (
+                  <button
+                    type="button"
+                    onClick={onOpenStatus}
+                    aria-label={`Energi ${roundedEnergy}. Buka Status di panel Diri.`}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border whitespace-nowrap transition-colors cursor-pointer ${toneClasses}`}
+                  >
+                    <Zap className="w-3.5 h-3.5 shrink-0 fill-current" aria-hidden="true" />
+                    <span className="text-[11.5px] font-extrabold tabular-nums">
+                      {roundedEnergy}
+                    </span>
+                  </button>
+                );
+              })() : (
+                <span />
+              )}
+
+              {walletCurrency && (
+                <div
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200/70 whitespace-nowrap"
+                  aria-label={`Dompet ${formatWalletAmount(walletAmount, walletCurrency)}`}
+                >
+                  <Wallet className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                  <span className="text-[10.5px] font-bold text-emerald-700">Dompet</span>
+                  <span className="text-[11.5px] font-extrabold text-emerald-950 tabular-nums">
+                    {formatWalletAmount(walletAmount, walletCurrency)}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </header>

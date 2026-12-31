@@ -144,6 +144,10 @@
           "type": "object",
           "description": "Boolean visibility flags for player titles shown to others: { jabatan, pekerjaan, pendidikan, kekayaan, premium, landmark }."
         },
+        "status": {
+          "type": "object",
+          "description": "Optional player vital status: { energy, health, social, lastAt, cooldowns } (each stat 0..100, lastAt epoch ms, cooldowns map of actionId to readyAt epoch ms)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

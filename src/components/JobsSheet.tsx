@@ -40,6 +40,7 @@ interface JobsSheetProps {
   walletAmount: number;
   activeShift: ActiveShift | null;
   jobSkills: JobSkillsMap;
+  playerStatus?: { energy: number; mood: number };
   onClose: () => void;
   onStartShift: (offer: CalculatedJobOffer) => Promise<void>;
   onClaimShift: (shiftId: string) => Promise<void>;
@@ -55,6 +56,7 @@ export function JobsSheet({
   walletAmount,
   activeShift,
   jobSkills,
+  playerStatus,
   onClose,
   onStartShift,
   onClaimShift,
@@ -102,8 +104,17 @@ export function JobsSheet({
       jobSkills,
       house,
       educationLevel,
+      playerStatus,
     });
-  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house, educationLevel]);
+  }, [
+    ktp?.countryCode,
+    effectiveCurrency,
+    jobSkills,
+    house,
+    educationLevel,
+    playerStatus?.energy,
+    playerStatus?.mood,
+  ]);
 
   if (!isOpen) return null;
 
@@ -479,6 +490,23 @@ export function JobsSheet({
                           </span>
                         </div>
                       </div>
+
+                      {(offer.moodBonusPct > 0 || offer.lowEnergyPenaltyApplied) && (
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 space-y-1 text-[10.5px]">
+                          {offer.moodBonusPct > 0 && (
+                            <div className="flex items-center justify-between text-emerald-700 font-bold">
+                              <span>Mood Semangat +{offer.moodBonusPct}%</span>
+                              <span className="tabular-nums">+{offer.moodBonusPct}%</span>
+                            </div>
+                          )}
+                          {offer.lowEnergyPenaltyApplied && (
+                            <div className="flex items-center justify-between text-rose-700 font-bold">
+                              <span>Energi rendah: upah separuh</span>
+                              <span className="tabular-nums">×0,5</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* Pay & Start button */}

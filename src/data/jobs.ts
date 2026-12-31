@@ -3,6 +3,11 @@ import {
   hasEducationAtLeast,
   type EducationLevel,
 } from './education';
+import {
+  LOW_ENERGY_THRESHOLD,
+  MOOD_BONUS_PCT,
+  MOOD_BONUS_THRESHOLD,
+} from './status';
 import { getHouseTier, type PlayerHouse } from '../utils/playerStorage';
 
 export type JobId =
@@ -66,6 +71,8 @@ export interface CalculatedJobOffer {
   countryBonusPct: number;
   houseBonusPct: number;
   totalBonusPct: number;
+  moodBonusPct: number;
+  lowEnergyPenaltyApplied: boolean;
   finalPay: number;
   payPerMinute: number;
   careerLevel: number;
@@ -585,6 +592,7 @@ export function calculateJobOffer(params: {
   house: PlayerHouse | null;
   totalCompletedShifts: number;
   educationLevel?: EducationLevel;
+  playerStatus?: { energy: number; mood: number };
 }): CalculatedJobOffer {
   const {
     job,
@@ -594,6 +602,7 @@ export function calculateJobOffer(params: {
     house,
     totalCompletedShifts,
     educationLevel = 'SD',
+    playerStatus,
   } = params;
   const factor = getCurrencyFactor(currencyCode);
   const totalShift = Math.max(0, Math.floor(jobSkill.totalShift || 0));
@@ -613,7 +622,18 @@ export function calculateJobOffer(params: {
   const houseBonusPct = getHouseSalaryBonusPct(house);
 
   const totalBonusPct = skillPct + educationPct + countryBonusPct + houseBonusPct;
-  const finalPay = roundCurrencyNominal(rawBasePay * (1 + totalBonusPct / 100));
+  const baseAfterBonuses = rawBasePay * (1 + totalBonusPct / 100);
+
+  // Urutan pengaruh Status: bonus Mood (+10%) dulu, baru potongan Energi rendah (×0,5).
+  const moodBonusPct =
+    playerStatus && playerStatus.mood >= MOOD_BONUS_THRESHOLD ? MOOD_BONUS_PCT : 0;
+  const afterMood = moodBonusPct > 0 ? baseAfterBonuses * (1 + moodBonusPct / 100) : baseAfterBonuses;
+  const lowEnergyPenaltyApplied = Boolean(
+    playerStatus && playerStatus.energy < LOW_ENERGY_THRESHOLD,
+  );
+  const afterEnergy = lowEnergyPenaltyApplied ? afterMood * 0.5 : afterMood;
+
+  const finalPay = roundCurrencyNominal(afterEnergy);
   const payPerMinute = Math.max(1, Math.round(finalPay / durationMin));
   const isLocked = !hasEducationAtLeast(educationLevel, job.requiredEducation);
 
@@ -627,6 +647,8 @@ export function calculateJobOffer(params: {
     countryBonusPct,
     houseBonusPct,
     totalBonusPct,
+    moodBonusPct,
+    lowEnergyPenaltyApplied,
     finalPay,
     payPerMinute,
     careerLevel,
@@ -643,8 +665,16 @@ export function getSortedJobOffers(params: {
   jobSkills: JobSkillsMap;
   house: PlayerHouse | null;
   educationLevel?: EducationLevel;
+  playerStatus?: { energy: number; mood: number };
 }): CalculatedJobOffer[] {
-  const { countryCode, currencyCode, jobSkills, house, educationLevel = 'SD' } = params;
+  const {
+    countryCode,
+    currencyCode,
+    jobSkills,
+    house,
+    educationLevel = 'SD',
+    playerStatus,
+  } = params;
   const totalCompletedShifts = getTotalCompletedShifts(jobSkills);
   return ALL_JOBS.map((job) =>
     calculateJobOffer({
@@ -655,6 +685,7 @@ export function getSortedJobOffers(params: {
       house,
       totalCompletedShifts,
       educationLevel,
+      playerStatus,
     }),
   ).sort((a, b) => {
     if (a.isLocked !== b.isLocked) return a.isLocked ? 1 : -1;
