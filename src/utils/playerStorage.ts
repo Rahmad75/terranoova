@@ -1,5 +1,7 @@
 export const KTP_STORAGE_KEY = 'terranoova_ktp_v1';
 export const HOUSE_STORAGE_KEY = 'terranoova_house_v1';
+export const SUGGESTION_QUOTA_KEY = 'terranoova_house_suggestions_v1';
+export const MAX_DAILY_SUGGESTION_REROLLS = 5;
 
 export interface PlayerKtp {
   username: string;
@@ -16,6 +18,44 @@ export interface HouseTierInfo {
   label: string;
   incomeBonusPct: number;
 }
+
+export type HouseCategoryId = 'pusat_kota' | 'dekat_air' | 'pinggiran_tenang';
+
+export interface HouseCategoryInfo {
+  id: HouseCategoryId;
+  label: string;
+  shortBonus: string;
+  description: string;
+  incomeBonusPct: number;
+  upgradeDiscountPct: number;
+}
+
+export const HOUSE_CATEGORIES: Record<HouseCategoryId, HouseCategoryInfo> = {
+  pusat_kota: {
+    id: 'pusat_kota',
+    label: 'Dekat Pusat Kota',
+    shortBonus: 'Pendapatan +30%',
+    description: 'Lokasi strategis di dekat pusat ibukota.',
+    incomeBonusPct: 30,
+    upgradeDiscountPct: 0,
+  },
+  dekat_air: {
+    id: 'dekat_air',
+    label: 'Dekat Air',
+    shortBonus: 'Pendapatan +20%',
+    description: 'Suasana sejuk dekat sungai, pantai, atau danau.',
+    incomeBonusPct: 20,
+    upgradeDiscountPct: 0,
+  },
+  pinggiran_tenang: {
+    id: 'pinggiran_tenang',
+    label: 'Pinggiran Tenang',
+    shortBonus: 'Biaya upgrade -20%',
+    description: 'Area nyaman, biaya upgrade rumah lebih murah 20%.',
+    incomeBonusPct: 0,
+    upgradeDiscountPct: 20,
+  },
+};
 
 export const MAX_CLAIMABLE_AREA_M2 = 1000;
 
@@ -54,6 +94,11 @@ export function evaluateBuildingClaim(areaM2: number): BuildingClaimEvaluation {
   };
 }
 
+export function getDiscountedUpgradeCost(baseCostGold: number, upgradeDiscountPct = 0): number {
+  if (baseCostGold <= 0 || upgradeDiscountPct <= 0) return baseCostGold;
+  return Math.max(1, Math.round(baseCostGold * (1 - upgradeDiscountPct / 100)));
+}
+
 export interface PlayerHouse {
   countryCode: string;
   countryName: string;
@@ -67,6 +112,12 @@ export interface PlayerHouse {
   tier?: HouseTierId;
   tierLabel?: string;
   incomeBonusPct?: number;
+  category?: HouseCategoryId;
+  categoryLabel?: string;
+  categoryBonusLabel?: string;
+  categoryIncomeBonusPct?: number;
+  upgradeDiscountPct?: number;
+  distanceFromCenterM?: number;
   percentile?: number;
   rank?: number;
   comparedCount?: number;
@@ -75,6 +126,58 @@ export interface PlayerHouse {
   buildStartedAt: number | null; // epoch ms
   buildEndsAt: number | null; // epoch ms
   claimedAtIso: string;
+}
+
+export interface SuggestionQuotaState {
+  dateKey: string;
+  rerollsUsed: number;
+  excludedKeys: string[];
+}
+
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function loadSuggestionQuota(): SuggestionQuotaState {
+  const today = getTodayDateKey();
+  if (typeof window === 'undefined') {
+    return { dateKey: today, rerollsUsed: 0, excludedKeys: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(SUGGESTION_QUOTA_KEY);
+    if (!raw) return { dateKey: today, rerollsUsed: 0, excludedKeys: [] };
+    const parsed = JSON.parse(raw) as Partial<SuggestionQuotaState>;
+    if (parsed.dateKey !== today) {
+      const reset: SuggestionQuotaState = { dateKey: today, rerollsUsed: 0, excludedKeys: [] };
+      saveSuggestionQuota(reset);
+      return reset;
+    }
+    return {
+      dateKey: today,
+      rerollsUsed:
+        typeof parsed.rerollsUsed === 'number' && Number.isFinite(parsed.rerollsUsed)
+          ? Math.max(0, Math.min(MAX_DAILY_SUGGESTION_REROLLS, Math.floor(parsed.rerollsUsed)))
+          : 0,
+      excludedKeys: Array.isArray(parsed.excludedKeys)
+        ? parsed.excludedKeys.filter((k): k is string => typeof k === 'string')
+        : [],
+    };
+  } catch {
+    return { dateKey: today, rerollsUsed: 0, excludedKeys: [] };
+  }
+}
+
+export function saveSuggestionQuota(state: SuggestionQuotaState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SUGGESTION_QUOTA_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export const USERNAME_REGEX = /^[A-Za-z0-9_]{3,16}$/;
@@ -169,10 +272,22 @@ export function loadHouse(): PlayerHouse | null {
       lat: parsed.lat,
       footprintRing: parsed.footprintRing as [number, number][],
       baseAreaM2: parsed.baseAreaM2,
-      isRare: Boolean(parsed.isRare ?? parsed.baseAreaM2 < 15),
+      isRare: Boolean(parsed.isRare ?? parsed.baseAreaM2 < 100),
       tier: parsed.tier ?? derivedTier.id,
       tierLabel: typeof parsed.tierLabel === 'string' ? parsed.tierLabel : derivedTier.label,
-      incomeBonusPct: typeof parsed.incomeBonusPct === 'number' ? parsed.incomeBonusPct : derivedTier.incomeBonusPct,
+      incomeBonusPct:
+        typeof parsed.incomeBonusPct === 'number'
+          ? parsed.incomeBonusPct
+          : derivedTier.incomeBonusPct,
+      category: parsed.category,
+      categoryLabel: parsed.categoryLabel,
+      categoryBonusLabel: parsed.categoryBonusLabel,
+      categoryIncomeBonusPct:
+        typeof parsed.categoryIncomeBonusPct === 'number' ? parsed.categoryIncomeBonusPct : 0,
+      upgradeDiscountPct:
+        typeof parsed.upgradeDiscountPct === 'number' ? parsed.upgradeDiscountPct : 0,
+      distanceFromCenterM:
+        typeof parsed.distanceFromCenterM === 'number' ? parsed.distanceFromCenterM : undefined,
       percentile: typeof parsed.percentile === 'number' ? parsed.percentile : undefined,
       rank: typeof parsed.rank === 'number' ? parsed.rank : undefined,
       comparedCount: typeof parsed.comparedCount === 'number' ? parsed.comparedCount : undefined,
@@ -180,7 +295,8 @@ export function loadHouse(): PlayerHouse | null {
       pendingLevel: typeof parsed.pendingLevel === 'number' ? parsed.pendingLevel : null,
       buildStartedAt: typeof parsed.buildStartedAt === 'number' ? parsed.buildStartedAt : null,
       buildEndsAt: typeof parsed.buildEndsAt === 'number' ? parsed.buildEndsAt : null,
-      claimedAtIso: typeof parsed.claimedAtIso === 'string' ? parsed.claimedAtIso : new Date().toISOString(),
+      claimedAtIso:
+        typeof parsed.claimedAtIso === 'string' ? parsed.claimedAtIso : new Date().toISOString(),
     };
     const reconciled = reconcileHouseTimer(loaded);
     if (reconciled !== loaded) {

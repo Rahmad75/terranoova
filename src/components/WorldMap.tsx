@@ -23,6 +23,18 @@ const HOUSE_ROOF_LAYER_ID = 'terranoova-player-house-roof';
 const TAPPED_SOURCE_ID = 'terranoova-tapped-building-source';
 const TAPPED_FILL_LAYER_ID = 'terranoova-tapped-building-fill';
 const TAPPED_LINE_LAYER_ID = 'terranoova-tapped-building-line';
+const SUGGESTION_SOURCE_ID = 'terranoova-suggestion-source';
+const SUGGESTION_FILL_LAYER_ID = 'terranoova-suggestion-fill';
+const SUGGESTION_GLOW_LAYER_ID = 'terranoova-suggestion-glow';
+const SUGGESTION_LINE_LAYER_ID = 'terranoova-suggestion-line';
+
+export interface HighlightedSuggestionMap {
+  rings: [number, number][][];
+  lng: number;
+  lat: number;
+  label: string;
+  flyTrigger: number;
+}
 
 // Vite pre-bundles maplibre-gl into .vite/deps/, breaking its default relative worker lookup.
 if (typeof window !== 'undefined') {
@@ -35,10 +47,12 @@ interface WorldMapProps {
   house?: PlayerHouse | null;
   ktpUsername?: string | null;
   tappedBuildingRings?: [number, number][][] | null;
+  highlightedSuggestion?: HighlightedSuggestionMap | null;
   flyToHouseTrigger?: number;
   onMapInteract?: () => void;
   onFlyEnd?: (country: Country) => void;
   onBuildingTap?: (info: TappedBuildingInfo) => void;
+  onMapReady?: (map: maplibregl.Map | null) => void;
 }
 
 function findFirstSymbolLayerId(map: maplibregl.Map): string | undefined {
@@ -468,15 +482,18 @@ export function WorldMap({
   house = null,
   ktpUsername = null,
   tappedBuildingRings = null,
+  highlightedSuggestion = null,
   flyToHouseTrigger = 0,
   onMapInteract,
   onFlyEnd,
   onBuildingTap,
+  onMapReady,
 }: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const houseMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const suggestionMarkerRef = useRef<maplibregl.Marker | null>(null);
   const isFirstResetRef = useRef(true);
   const isFirstHouseFlyRef = useRef(true);
   const forced2DRef = useRef(false);
@@ -484,6 +501,8 @@ export function WorldMap({
   onFlyEndRef.current = onFlyEnd;
   const onBuildingTapRef = useRef(onBuildingTap);
   onBuildingTapRef.current = onBuildingTap;
+  const onMapReadyRef = useRef(onMapReady);
+  onMapReadyRef.current = onMapReady;
   const houseRef = useRef(house);
   houseRef.current = house;
   const selectedCountryRef = useRef(selectedCountry);
@@ -625,13 +644,17 @@ export function WorldMap({
 
     mapRef.current = map;
     setMapInstance(map);
+    onMapReadyRef.current?.(map);
 
     return () => {
       markerRef.current?.remove();
       markerRef.current = null;
       houseMarkerRef.current?.remove();
       houseMarkerRef.current = null;
+      suggestionMarkerRef.current?.remove();
+      suggestionMarkerRef.current = null;
       setMapInstance(null);
+      onMapReadyRef.current?.(null);
       map.remove();
       mapRef.current = null;
     };
@@ -824,6 +847,128 @@ export function WorldMap({
       map.off('style.load', syncHighlight);
     };
   }, [mapInstance, tappedBuildingRings]);
+
+  // Glowing highlight + floating pulsing beacon + flyTo when viewing a suggested house
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+
+    suggestionMarkerRef.current?.remove();
+    suggestionMarkerRef.current = null;
+
+    const syncSuggestion = () => {
+      if (!map.isStyleLoaded()) return;
+      const data = {
+        type: 'FeatureCollection' as const,
+        features:
+          highlightedSuggestion && highlightedSuggestion.rings.length > 0
+            ? highlightedSuggestion.rings.map((ring) => ({
+                type: 'Feature' as const,
+                properties: {},
+                geometry: {
+                  type: 'Polygon' as const,
+                  coordinates: [ring],
+                },
+              }))
+            : [],
+      };
+
+      const existing = map.getSource(SUGGESTION_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+      if (existing) {
+        existing.setData(data);
+        return;
+      }
+
+      if (!highlightedSuggestion || highlightedSuggestion.rings.length === 0) return;
+      try {
+        map.addSource(SUGGESTION_SOURCE_ID, { type: 'geojson', data });
+        map.addLayer({
+          id: SUGGESTION_FILL_LAYER_ID,
+          type: 'fill',
+          source: SUGGESTION_SOURCE_ID,
+          paint: {
+            'fill-color': '#facc15',
+            'fill-opacity': 0.42,
+          },
+        });
+        map.addLayer({
+          id: SUGGESTION_GLOW_LAYER_ID,
+          type: 'line',
+          source: SUGGESTION_SOURCE_ID,
+          paint: {
+            'line-color': '#f59e0b',
+            'line-width': 10,
+            'line-opacity': 0.45,
+            'line-blur': 4,
+          },
+        });
+        map.addLayer({
+          id: SUGGESTION_LINE_LAYER_ID,
+          type: 'line',
+          source: SUGGESTION_SOURCE_ID,
+          paint: {
+            'line-color': '#fef08a',
+            'line-width': 3.5,
+          },
+        });
+      } catch {
+        // ignore if style reloading
+      }
+    };
+
+    if (map.isStyleLoaded()) {
+      syncSuggestion();
+    } else {
+      map.once('load', syncSuggestion);
+    }
+    map.on('style.load', syncSuggestion);
+
+    if (highlightedSuggestion) {
+      forced2DRef.current = false;
+      map.flyTo({
+        center: [highlightedSuggestion.lng, highlightedSuggestion.lat],
+        zoom: 18.2,
+        pitch: 52,
+        bearing: -20,
+        duration: 1800,
+        essential: true,
+      });
+
+      const el = document.createElement('div');
+      el.style.cssText =
+        'position:relative;display:flex;flex-direction:column;align-items:center;pointer-events:none;transform:translateY(-10px);';
+
+      const pulse = document.createElement('span');
+      pulse.className = 'animate-pin-pulse';
+      pulse.style.cssText =
+        'position:absolute;bottom:0;width:44px;height:44px;border-radius:9999px;background:rgba(250,204,21,0.55);';
+
+      const badge = document.createElement('div');
+      badge.style.cssText =
+        'position:relative;padding:4px 10px;border-radius:9999px;background:linear-gradient(90deg,#f59e0b,#eab308);color:#451a03;font-size:11px;font-weight:800;border:2px solid #fffbeb;box-shadow:0 6px 18px rgba(245,158,11,0.45);white-space:nowrap;font-family:"Plus Jakarta Sans",sans-serif;';
+      badge.textContent = highlightedSuggestion.label;
+
+      const stem = document.createElement('div');
+      stem.style.cssText = 'position:relative;width:2px;height:14px;background:#f59e0b;';
+
+      el.appendChild(pulse);
+      el.appendChild(badge);
+      el.appendChild(stem);
+
+      suggestionMarkerRef.current = new maplibregl.Marker({
+        element: el,
+        anchor: 'bottom',
+      })
+        .setLngLat([highlightedSuggestion.lng, highlightedSuggestion.lat])
+        .addTo(map);
+    }
+
+    return () => {
+      map.off('style.load', syncSuggestion);
+      suggestionMarkerRef.current?.remove();
+      suggestionMarkerRef.current = null;
+    };
+  }, [mapInstance, highlightedSuggestion]);
 
   // Render evolving 3D player house model + "Rumah [username]" marker on the map
   useEffect(() => {
