@@ -24,6 +24,7 @@ interface WorldSheetProps {
   isOpen: boolean;
   initialContinent: ContinentId | null;
   selectedCountry: Country | null;
+  visited: Record<string, string>;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
 }
@@ -40,6 +41,7 @@ export function WorldSheet({
   isOpen,
   initialContinent,
   selectedCountry,
+  visited,
   onClose,
   onSelectCountry,
 }: WorldSheetProps) {
@@ -79,6 +81,7 @@ export function WorldSheet({
   if (!isOpen) return null;
 
   const showGlobalSearchResults = !activeContinentId && searchQuery.trim().length > 0;
+  const visitedCount = Object.keys(visited).length;
 
   return (
     <div
@@ -169,6 +172,24 @@ export function WorldSheet({
           </div>
         </div>
 
+        {/* Passport counter bar above list */}
+        <div className="px-4 pb-2.5 shrink-0 flex items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1.5 text-[12px] font-bold text-emerald-700 tabular-nums">
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px] leading-none font-black" aria-hidden="true">
+              ✓
+            </span>
+            <span>Paspor: {visitedCount}/{ALL_COUNTRIES.length} negara</span>
+          </div>
+          {visitedCount > 0 && (
+            <div className="w-20 h-1.5 rounded-full bg-slate-100 overflow-hidden shrink-0" aria-hidden="true">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, (visitedCount / ALL_COUNTRIES.length) * 100)}%` }}
+              />
+            </div>
+          )}
+        </div>
+
         <div className="h-px bg-slate-100 shrink-0" />
 
         {/* Scrollable body */}
@@ -232,6 +253,7 @@ export function WorldSheet({
               ) : (
                 filteredCountries.map((country) => {
                   const isSelected = selectedCountry?.code === country.code;
+                  const isVisited = Boolean(visited[country.code.toUpperCase()]);
                   const parentContinent = getContinentById(country.continent);
                   return (
                     <li key={country.code}>
@@ -252,9 +274,20 @@ export function WorldSheet({
                         </span>
 
                         <div className="flex-1 min-w-0">
-                          <p className="text-[15px] font-semibold truncate">
-                            {country.name}
-                          </p>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-[15px] font-semibold truncate">
+                              {country.name}
+                            </p>
+                            {isVisited && (
+                              <span
+                                title="Sudah dicap di paspor"
+                                aria-label="Sudah dicap"
+                                className="inline-flex items-center justify-center w-4.5 h-4.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0"
+                              >
+                                <Check className="w-3 h-3" strokeWidth={3} />
+                              </span>
+                            )}
+                          </div>
                           {showGlobalSearchResults && (
                             <p className="text-[11px] font-medium text-slate-500">
                               {parentContinent.name}

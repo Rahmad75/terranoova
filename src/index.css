@@ -101,6 +101,55 @@
   }
 }
 
+@keyframes stampSlam {
+  0% {
+    transform: translate3d(0, -14px, 0) scale(2.1) rotate(-22deg);
+    opacity: 0;
+  }
+  52% {
+    transform: translate3d(0, 0, 0) scale(0.92) rotate(-12deg);
+    opacity: 1;
+  }
+  72% {
+    transform: translate3d(0, 0, 0) scale(1.06) rotate(-12deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(-12deg);
+    opacity: 1;
+  }
+}
+
+@keyframes stampInkRing {
+  0% {
+    transform: translate(-50%, -50%) scale(0.5);
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.2);
+    opacity: 0;
+  }
+}
+
+@keyframes rewardFloat {
+  0% {
+    transform: translate3d(0, 8px, 0) scale(0.9);
+    opacity: 0;
+  }
+  18% {
+    transform: translate3d(0, 0, 0) scale(1.05);
+    opacity: 1;
+  }
+  78% {
+    transform: translate3d(0, -24px, 0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, -34px, 0) scale(0.96);
+    opacity: 0;
+  }
+}
+
 .animate-sheet-up {
   animation: sheetSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
@@ -113,10 +162,25 @@
   animation: floatPinPulse 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
+.animate-stamp-slam {
+  animation: stampSlam 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-stamp-ring {
+  animation: stampInkRing 0.55s ease-out forwards;
+}
+
+.animate-reward-float {
+  animation: rewardFloat 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-sheet-up,
   .animate-fade-in,
-  .animate-pin-pulse {
+  .animate-pin-pulse,
+  .animate-stamp-slam,
+  .animate-stamp-ring,
+  .animate-reward-float {
     animation: none !important;
   }
 }

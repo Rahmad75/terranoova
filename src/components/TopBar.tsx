@@ -7,6 +7,8 @@ const AVATAR_SRC = '/src/assets/images/player_avatar_1798681331640.jpg';
 interface TopBarProps {
   selectedCountry: Country | null;
   selectedContinent: ContinentMeta | null;
+  gold?: number;
+  level?: number;
   onResetWorld: () => void;
   onOpenWorldSheet: () => void;
   onOpenContinentSheet: (continentId: ContinentMeta['id']) => void;
@@ -36,6 +38,8 @@ function DiamondGemIcon() {
 export function TopBar({
   selectedCountry,
   selectedContinent,
+  gold = 0,
+  level = 1,
   onResetWorld,
   onOpenWorldSheet,
   onOpenContinentSheet,
@@ -67,17 +71,17 @@ export function TopBar({
                 Player
               </span>
               <span className="text-[11px] font-semibold text-teal-700 tabular-nums whitespace-nowrap">
-                Level 1
+                Level {level}
               </span>
             </div>
           </div>
 
-          {/* Right: 0 Gold & 0 Diamond */}
+          {/* Right: Gold & 0 Diamond */}
           <div className="flex items-center gap-2.5 shrink-0 pr-1">
-            <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label="0 Gold">
+            <div className="flex items-center gap-1.5 whitespace-nowrap" aria-label={`${gold} Gold`}>
               <GoldCoinIcon />
               <div className="flex items-baseline gap-1">
-                <span className="text-[13px] font-bold text-slate-900 tabular-nums">0</span>
+                <span className="text-[13px] font-bold text-slate-900 tabular-nums">{gold}</span>
                 <span className="text-[11px] font-semibold text-amber-700">Gold</span>
               </div>
             </div>

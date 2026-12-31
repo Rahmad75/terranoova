@@ -19,6 +19,7 @@ interface WorldMapProps {
   selectedCountry: Country | null;
   resetTrigger: number;
   onMapInteract?: () => void;
+  onFlyEnd?: (country: Country) => void;
 }
 
 function findFirstSymbolLayerId(map: maplibregl.Map): string | undefined {
@@ -442,12 +443,14 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
   }
 }
 
-export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: WorldMapProps) {
+export function WorldMap({ selectedCountry, resetTrigger, onMapInteract, onFlyEnd }: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const isFirstResetRef = useRef(true);
   const forced2DRef = useRef(false);
+  const onFlyEndRef = useRef(onFlyEnd);
+  onFlyEndRef.current = onFlyEnd;
 
   const [isLoading, setIsLoading] = useState(true);
   const [mapError, setMapError] = useState<string | null>(null);
@@ -573,6 +576,22 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
       : selectedCountry.center;
 
     forced2DRef.current = false;
+    let cancelled = false;
+    let fired = false;
+    const fireLanded = () => {
+      if (cancelled || fired) return;
+      fired = true;
+      onFlyEndRef.current?.(selectedCountry);
+    };
+
+    const handleMoveEnd = () => {
+      fireLanded();
+    };
+    map.once('moveend', handleMoveEnd);
+
+    // Safety fallback in case moveend is skipped when already at exact capital coords
+    const fallbackTimer = window.setTimeout(fireLanded, 3700);
+
     map.flyTo({
       center: targetCenter,
       zoom: 13.5,
@@ -613,6 +632,12 @@ export function WorldMap({ selectedCountry, resetTrigger, onMapInteract }: World
     markerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' })
       .setLngLat(targetCenter)
       .addTo(map);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+      map.off('moveend', handleMoveEnd);
+    };
   }, [selectedCountry]);
 
   // Reset camera back to full world view

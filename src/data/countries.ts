@@ -1,3 +1,6 @@
+import { getCountryDetail } from './countryDetails';
+export { formatPopulation } from './countryDetails';
+
 export type ContinentId = 'afrika' | 'amerika' | 'asia' | 'eropa' | 'oseania';
 
 export interface ContinentMeta {
@@ -16,6 +19,12 @@ export interface Country {
   name: string;
   flag: string;
   continent: ContinentId;
+  subregion: string;
+  capital: string;
+  population: number;
+  currencyCode: string;
+  currencyName: string;
+  language: string;
   center: [number, number]; // [lng, lat]
   capitalInfo?: {
     latlng: [number, number]; // [lat, lng]
@@ -43,17 +52,26 @@ type RawCountry = [
 ];
 
 function buildCountries(continent: ContinentId, rows: RawCountry[]): Country[] {
-  return rows.map(([code, name, lng, lat, zoom, capitalLat, capitalLng]) => ({
-    code,
-    name,
-    flag: isoToFlag(code),
-    continent,
-    center: [lng, lat],
-    capitalInfo: {
-      latlng: [capitalLat, capitalLng],
-    },
-    zoom,
-  }));
+  return rows.map(([code, name, lng, lat, zoom, capitalLat, capitalLng]) => {
+    const detail = getCountryDetail(code);
+    return {
+      code,
+      name,
+      flag: isoToFlag(code),
+      continent,
+      subregion: detail.subregion,
+      capital: detail.capital,
+      population: detail.population,
+      currencyCode: detail.currencyCode,
+      currencyName: detail.currencyName,
+      language: detail.language,
+      center: [lng, lat],
+      capitalInfo: {
+        latlng: [capitalLat, capitalLng],
+      },
+      zoom,
+    };
+  });
 }
 
 export const CONTINENTS: ContinentMeta[] = [
