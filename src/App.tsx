@@ -39,8 +39,10 @@ import {
   loadCloudProfile,
   logAllLocalStorageKeys,
   markLegacyDataMigrated,
+  mergeCloudAndLocalState,
   readLegacyLocalBundle,
   readMigrationFlag,
+  safeMergeUserToCloud,
   syncHouseToCloud,
   syncStampToCloud,
 } from './utils/cloudPlayerService';
@@ -175,17 +177,46 @@ export default function App() {
         console.log('[Terranoova Migration Debug] Cloud profile exists?:', Boolean(cloudState), cloudState);
 
         if (cloudState) {
-          // Cloud account already has data -> always prioritize cloud (do not overwrite unmigrated localStorage)
-          setKtp(cloudState.ktp);
-          setProgress(cloudState.progress);
-          setHouse(cloudState.house);
+          // Merge cloud and local per field, keeping whichever side has non-empty data
+          const flag = readMigrationFlag();
+          const canMergeLocal =
+            !flag || flag.uid === user.uid || flag.source === 'cloud_loaded';
+
+          let finalState = cloudState;
+          if (canMergeLocal) {
+            const localBundle = readLegacyLocalBundle();
+            const { merged, backfillPayload } = mergeCloudAndLocalState(
+              cloudState,
+              localBundle,
+            );
+            finalState = merged;
+
+            if (backfillPayload) {
+              console.log(
+                '[Terranoova Save Guard] Backfill field dari lokal ke cloud:',
+                Object.keys(backfillPayload),
+              );
+              void safeMergeUserToCloud(user.uid, backfillPayload).catch(() => {});
+            }
+
+            // Persist merged data safely to localStorage using guarded savers
+            saveKtp(finalState.ktp);
+            savePassportProgress(finalState.progress);
+            if (finalState.house) {
+              saveHouse(finalState.house);
+            }
+          }
+
+          setKtp(finalState.ktp);
+          setProgress(finalState.progress);
+          setHouse(finalState.house);
           setIsOnboardingOpen(false);
-          if (!readMigrationFlag()) {
-            markLegacyDataMigrated(user.uid, 'cloud_loaded', cloudState.ktp.username);
+          if (!flag) {
+            markLegacyDataMigrated(user.uid, 'cloud_loaded', finalState.ktp.username);
           }
           // If house upgrade timer finished while offline, sync the completed level once
-          if (cloudState.house && cloudState.houseTimerCompleted) {
-            void syncHouseToCloud(user.uid, cloudState.house).catch(() => {});
+          if (finalState.house && finalState.houseTimerCompleted) {
+            void syncHouseToCloud(user.uid, finalState.house).catch(() => {});
           }
           return;
         }

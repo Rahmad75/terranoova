@@ -53,10 +53,66 @@ export function loadPassportProgress(): PassportProgress {
   }
 }
 
+function isRecordNonEmpty(obj: unknown): obj is Record<string, string> {
+  return Boolean(obj && typeof obj === 'object' && Object.keys(obj as Record<string, unknown>).length > 0);
+}
+
 export function savePassportProgress(progress: PassportProgress): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(PASSPORT_STORAGE_KEY, JSON.stringify(progress));
+    const existingRaw = window.localStorage.getItem(PASSPORT_STORAGE_KEY);
+    let next: PassportProgress = {
+      gold: Math.max(0, Math.floor(Number.isFinite(progress.gold) ? progress.gold : 0)),
+      diamond: Math.max(0, Math.floor(Number.isFinite(progress.diamond) ? progress.diamond : 0)),
+      xp: Math.max(0, Math.floor(Number.isFinite(progress.xp) ? progress.xp : 0)),
+      level: calculateLevel(Number.isFinite(progress.xp) ? progress.xp : 0),
+      visited: progress.visited && typeof progress.visited === 'object' ? { ...progress.visited } : {},
+    };
+
+    if (existingRaw) {
+      const existing = loadPassportProgress();
+      const blocked: string[] = [];
+
+      if (existing.gold > 0 && (next.gold === 0 || !Number.isFinite(progress.gold))) {
+        next.gold = existing.gold;
+        blocked.push('gold');
+      }
+      if (existing.xp > 0 && (next.xp === 0 || !Number.isFinite(progress.xp))) {
+        next.xp = existing.xp;
+        blocked.push('xp');
+      }
+      if (existing.level > 0 && (next.level <= 0 || !Number.isFinite(progress.level))) {
+        next.level = existing.level;
+        blocked.push('level');
+      } else if (existing.level > 1 && next.level === 1 && existing.xp > 0 && next.xp === existing.xp) {
+        next.level = existing.level;
+        blocked.push('level');
+      }
+      if (existing.diamond > 0 && (progress.diamond === null || progress.diamond === undefined)) {
+        next.diamond = existing.diamond;
+        blocked.push('diamond');
+      }
+
+      if (isRecordNonEmpty(existing.visited)) {
+        if (!isRecordNonEmpty(next.visited)) {
+          next.visited = { ...existing.visited };
+          blocked.push('visited/stamps');
+        } else {
+          // Union existing stamps with incoming stamps so no country stamp is lost
+          next.visited = { ...existing.visited, ...next.visited };
+        }
+      }
+
+      if (blocked.length > 0) {
+        console.log(
+          '[Terranoova Save Guard] (localStorage:passport) Field kosong dicegah menimpa data lama:',
+          blocked,
+        );
+      }
+    }
+
+    next.level = Math.max(next.level, calculateLevel(next.xp));
+    window.localStorage.setItem(PASSPORT_STORAGE_KEY, JSON.stringify(next));
   } catch {
     // Ignore storage quota / privacy mode errors
   }

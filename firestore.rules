@@ -209,6 +209,7 @@ service cloud.firestore {
         && incoming().citizenSince == existing().citizenSince
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (existing().firstHouse == null || incoming().firstHouse != null)
         && (
           // Action: Stamp passport & update progress
           incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'xp', 'level', 'stamps', 'updatedAt'])
@@ -218,6 +219,8 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['firstHouse', 'gold', 'diamond', 'updatedAt'])
           // Action: Change avatar
           || incoming().diff(existing()).affectedKeys().hasOnly(['avatarId', 'updatedAt'])
+          // Action: Safe per-field cloud + local backfill merge on login
+          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'updatedAt'])
         );
 
       allow delete: if false;

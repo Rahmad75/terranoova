@@ -223,7 +223,47 @@ export function loadKtp(): PlayerKtp | null {
 export function saveKtp(ktp: PlayerKtp): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(KTP_STORAGE_KEY, JSON.stringify(ktp));
+    const existing = loadKtp();
+    const blocked: string[] = [];
+    const safe: PlayerKtp = {
+      username: ktp.username,
+      countryCode: ktp.countryCode,
+      avatarId: ktp.avatarId,
+      ktpNumber: ktp.ktpNumber,
+      issuedAtIso: ktp.issuedAtIso,
+    };
+
+    if (existing) {
+      if ((!safe.username || !safe.username.trim()) && existing.username) {
+        safe.username = existing.username;
+        blocked.push('username');
+      }
+      if ((!safe.countryCode || !safe.countryCode.trim()) && existing.countryCode) {
+        safe.countryCode = existing.countryCode;
+        blocked.push('countryCode');
+      }
+      if ((!safe.avatarId || !safe.avatarId.trim()) && existing.avatarId) {
+        safe.avatarId = existing.avatarId;
+        blocked.push('avatarId');
+      }
+      if ((!safe.ktpNumber || !safe.ktpNumber.trim()) && existing.ktpNumber) {
+        safe.ktpNumber = existing.ktpNumber;
+        blocked.push('ktpNumber');
+      }
+      if ((!safe.issuedAtIso || !safe.issuedAtIso.trim()) && existing.issuedAtIso) {
+        safe.issuedAtIso = existing.issuedAtIso;
+        blocked.push('issuedAtIso');
+      }
+    }
+
+    if (blocked.length > 0) {
+      console.log(
+        '[Terranoova Save Guard] (localStorage:ktp) Field kosong dicegah menimpa data lama:',
+        blocked,
+      );
+    }
+
+    window.localStorage.setItem(KTP_STORAGE_KEY, JSON.stringify(safe));
   } catch {
     // Ignore storage quota / privacy errors
   }
@@ -308,10 +348,78 @@ export function loadHouse(): PlayerHouse | null {
   }
 }
 
-export function saveHouse(house: PlayerHouse): void {
+export function isValidHouseObject(house: PlayerHouse | null | undefined): house is PlayerHouse {
+  return Boolean(
+    house &&
+      typeof house.countryCode === 'string' &&
+      house.countryCode.trim().length >= 2 &&
+      Number.isFinite(house.lng) &&
+      Number.isFinite(house.lat) &&
+      Array.isArray(house.footprintRing) &&
+      house.footprintRing.length >= 3 &&
+      Number.isFinite(house.baseAreaM2) &&
+      house.baseAreaM2 > 0 &&
+      Number.isFinite(house.level) &&
+      house.level >= 1,
+  );
+}
+
+export function saveHouse(house: PlayerHouse | null | undefined): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(HOUSE_STORAGE_KEY, JSON.stringify(house));
+    const existing = loadHouse();
+    if (!isValidHouseObject(house)) {
+      if (existing) {
+        console.log(
+          '[Terranoova Save Guard] (localStorage:house) Field kosong dicegah menimpa data lama:',
+          ['firstHouse'],
+        );
+      }
+      return;
+    }
+
+    const blocked: string[] = [];
+    const safe: PlayerHouse = { ...house };
+    if (existing) {
+      if ((!safe.countryName || !safe.countryName.trim()) && existing.countryName) {
+        safe.countryName = existing.countryName;
+        blocked.push('firstHouse.countryName');
+      }
+      if ((!safe.cityName || !safe.cityName.trim()) && existing.cityName) {
+        safe.cityName = existing.cityName;
+        blocked.push('firstHouse.cityName');
+      }
+      if ((!Array.isArray(safe.footprintRing) || safe.footprintRing.length < 3) && existing.footprintRing.length >= 3) {
+        safe.footprintRing = existing.footprintRing;
+        blocked.push('firstHouse.footprintRing');
+      }
+      if ((!safe.claimedAtIso || !safe.claimedAtIso.trim()) && existing.claimedAtIso) {
+        safe.claimedAtIso = existing.claimedAtIso;
+        blocked.push('firstHouse.claimedAtIso');
+      }
+      if ((!safe.category || !safe.category.trim()) && existing.category) {
+        safe.category = existing.category;
+        safe.categoryLabel = existing.categoryLabel;
+        safe.categoryBonusLabel = existing.categoryBonusLabel;
+        safe.categoryIncomeBonusPct = existing.categoryIncomeBonusPct;
+        safe.upgradeDiscountPct = existing.upgradeDiscountPct;
+        blocked.push('firstHouse.category');
+      }
+      if ((!safe.tier || !safe.tier.trim()) && existing.tier) {
+        safe.tier = existing.tier;
+        safe.tierLabel = existing.tierLabel;
+        safe.incomeBonusPct = existing.incomeBonusPct;
+        blocked.push('firstHouse.tier');
+      }
+      if (blocked.length > 0) {
+        console.log(
+          '[Terranoova Save Guard] (localStorage:house) Field kosong dicegah menimpa data lama:',
+          blocked,
+        );
+      }
+    }
+
+    window.localStorage.setItem(HOUSE_STORAGE_KEY, JSON.stringify(safe));
   } catch {
     // Ignore storage quota / privacy errors
   }

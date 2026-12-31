@@ -3,7 +3,7 @@ import {
   getDoc,
   runTransaction,
   serverTimestamp,
-  updateDoc,
+  setDoc,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -533,30 +533,38 @@ export async function createCloudProfileWithUsername(params: {
         return 'profile_exists' as const;
       }
 
-      tx.set(usernameRef, {
-        uid: user.uid,
-        createdAt: serverTimestamp(),
-      });
+      tx.set(
+        usernameRef,
+        {
+          uid: user.uid,
+          createdAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
 
-      tx.set(userRef, {
-        uid: user.uid,
-        email: truncate(user.email ?? '', 254, ''),
-        username,
-        usernameLower,
-        citizenshipCode: countryCode,
-        citizenshipName,
-        avatarId,
-        ktpNumber: ktpNumberMatch,
-        citizenSince,
-        gold,
-        diamond,
-        xp,
-        level,
-        stamps,
-        firstHouse,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      tx.set(
+        userRef,
+        {
+          uid: user.uid,
+          email: truncate(user.email ?? '', 254, ''),
+          username,
+          usernameLower,
+          citizenshipCode: countryCode,
+          citizenshipName,
+          avatarId,
+          ktpNumber: ktpNumberMatch,
+          citizenSince,
+          gold,
+          diamond,
+          xp,
+          level,
+          stamps,
+          firstHouse,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
 
       return 'ok' as const;
     });
@@ -595,25 +603,300 @@ export async function createCloudProfileWithUsername(params: {
   }
 }
 
+const ZERO_PROTECTED_FIELDS = new Set(['gold', 'xp', 'level']);
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function isEmptyFieldValue(val: unknown): boolean {
+  if (val === null || val === undefined) return true;
+  if (typeof val === 'string' && val.trim().length === 0) return true;
+  if (Array.isArray(val) && val.length === 0) return true;
+  if (isPlainRecord(val) && Object.keys(val).length === 0) return true;
+  return false;
+}
+
+function isValidCloudHouseDoc(h: unknown): h is CloudFirstHouse {
+  if (!isPlainRecord(h)) return false;
+  return Boolean(
+    typeof h.countryCode === 'string' &&
+      h.countryCode.trim().length >= 2 &&
+      typeof h.lng === 'number' &&
+      Number.isFinite(h.lng) &&
+      typeof h.lat === 'number' &&
+      Number.isFinite(h.lat) &&
+      Array.isArray(h.footprintRingPoints) &&
+      h.footprintRingPoints.length >= 3 &&
+      typeof h.baseAreaM2 === 'number' &&
+      h.baseAreaM2 > 0 &&
+      typeof h.level === 'number' &&
+      h.level >= 1,
+  );
+}
+
+function mergeHousePreservingFields(
+  existingHouse: CloudFirstHouse,
+  incomingHouse: CloudFirstHouse,
+  blocked: string[],
+): CloudFirstHouse {
+  const merged: CloudFirstHouse = { ...incomingHouse };
+  if (isEmptyFieldValue(merged.countryName) && !isEmptyFieldValue(existingHouse.countryName)) {
+    merged.countryName = existingHouse.countryName;
+    blocked.push('firstHouse.countryName');
+  }
+  if (isEmptyFieldValue(merged.cityName) && !isEmptyFieldValue(existingHouse.cityName)) {
+    merged.cityName = existingHouse.cityName;
+    blocked.push('firstHouse.cityName');
+  }
+  if (isEmptyFieldValue(merged.footprintRingPoints) && !isEmptyFieldValue(existingHouse.footprintRingPoints)) {
+    merged.footprintRingPoints = existingHouse.footprintRingPoints;
+    blocked.push('firstHouse.footprintRingPoints');
+  }
+  if (isEmptyFieldValue(merged.claimedAtIso) && !isEmptyFieldValue(existingHouse.claimedAtIso)) {
+    merged.claimedAtIso = existingHouse.claimedAtIso;
+    blocked.push('firstHouse.claimedAtIso');
+  }
+  if (isEmptyFieldValue(merged.category) && !isEmptyFieldValue(existingHouse.category)) {
+    merged.category = existingHouse.category;
+    if (existingHouse.categoryLabel) merged.categoryLabel = existingHouse.categoryLabel;
+    if (existingHouse.categoryBonusLabel) merged.categoryBonusLabel = existingHouse.categoryBonusLabel;
+    if (typeof existingHouse.categoryIncomeBonusPct === 'number') {
+      merged.categoryIncomeBonusPct = existingHouse.categoryIncomeBonusPct;
+    }
+    if (typeof existingHouse.upgradeDiscountPct === 'number') {
+      merged.upgradeDiscountPct = existingHouse.upgradeDiscountPct;
+    }
+    blocked.push('firstHouse.category');
+  }
+  if (isEmptyFieldValue(merged.tier) && !isEmptyFieldValue(existingHouse.tier)) {
+    merged.tier = existingHouse.tier;
+    if (existingHouse.tierLabel) merged.tierLabel = existingHouse.tierLabel;
+    if (typeof existingHouse.incomeBonusPct === 'number') {
+      merged.incomeBonusPct = existingHouse.incomeBonusPct;
+    }
+    blocked.push('firstHouse.tier');
+  }
+  return merged;
+}
+
+export function mergeCloudAndLocalState(
+  cloudState: HydratedPlayerState,
+  localBundle: LegacyLocalBundle,
+): {
+  merged: HydratedPlayerState;
+  backfillPayload: Record<string, unknown> | null;
+} {
+  const blocked: string[] = [];
+  const backfill: Record<string, unknown> = {};
+
+  // KTP per-field merge (prefer cloud non-empty, fallback to local non-empty)
+  const mergedKtp: PlayerKtp = {
+    username: cloudState.ktp.username || localBundle.ktp?.username || '',
+    countryCode: cloudState.ktp.countryCode || localBundle.ktp?.countryCode || '',
+    avatarId: cloudState.ktp.avatarId || localBundle.ktp?.avatarId || 'av-01',
+    ktpNumber: cloudState.ktp.ktpNumber || localBundle.ktp?.ktpNumber || '',
+    issuedAtIso: cloudState.ktp.issuedAtIso || localBundle.ktp?.issuedAtIso || '',
+  };
+
+  if (cloudState.ktp.username && !localBundle.ktp?.username) {
+    blocked.push('local.username');
+  }
+  if (!cloudState.ktp.avatarId && localBundle.ktp?.avatarId) {
+    backfill.avatarId = truncate(localBundle.ktp.avatarId.replace(/[^a-zA-Z0-9_-]/g, ''), 32, 'av-01');
+  }
+
+  // Resources merge: take non-zero/non-empty value; never let 0 wipe out existing positive value
+  let gold = cloudState.progress.gold;
+  if (gold === 0 && localBundle.progress.gold > 0) {
+    gold = clamp(Math.floor(localBundle.progress.gold), 0, 1000000000);
+    backfill.gold = gold;
+  } else if (gold > 0 && localBundle.progress.gold === 0) {
+    blocked.push('gold');
+  }
+
+  let diamond = cloudState.progress.diamond;
+  if (diamond === 0 && localBundle.progress.diamond > 0) {
+    diamond = clamp(Math.floor(localBundle.progress.diamond), 0, 1000000000);
+    backfill.diamond = diamond;
+  } else if (diamond > 0 && localBundle.progress.diamond === 0) {
+    blocked.push('diamond');
+  }
+
+  let xp = cloudState.progress.xp;
+  if (xp === 0 && localBundle.progress.xp > 0) {
+    xp = clamp(Math.floor(localBundle.progress.xp), 0, 1000000000);
+    backfill.xp = xp;
+  } else if (xp > 0 && localBundle.progress.xp === 0) {
+    blocked.push('xp');
+  }
+
+  let level = Math.max(cloudState.progress.level, calculateLevel(xp));
+  if (cloudState.progress.level <= 0 && localBundle.progress.level > 0) {
+    level = clamp(Math.floor(localBundle.progress.level), 1, 10000);
+    backfill.level = level;
+  } else if (level > cloudState.progress.level) {
+    backfill.level = level;
+  } else if (cloudState.progress.level > 0 && localBundle.progress.level === 0) {
+    blocked.push('level');
+  }
+
+  // Stamps union merge: preserve every country stamp from both cloud and local
+  const cloudStamps = cloudState.progress.visited ?? {};
+  const localStamps = sanitizeStamps(localBundle.progress.visited ?? {});
+  const mergedStamps: Record<string, string> = { ...localStamps, ...cloudStamps };
+  const hasNewLocalStamp = Object.keys(localStamps).some((k) => !cloudStamps[k]);
+  if (hasNewLocalStamp && Object.keys(mergedStamps).length > 0) {
+    backfill.stamps = mergedStamps;
+  } else if (Object.keys(cloudStamps).length > 0 && Object.keys(localStamps).length === 0) {
+    blocked.push('stamps');
+  }
+
+  // First house merge: never discard an existing cloud or local house
+  let mergedHouse: PlayerHouse | null = cloudState.house;
+  if (!mergedHouse && localBundle.house) {
+    const serialized = serializeHouseForCloud(localBundle.house);
+    if (serialized) {
+      mergedHouse = localBundle.house;
+      backfill.firstHouse = serialized;
+    }
+  } else if (mergedHouse && !localBundle.house) {
+    blocked.push('firstHouse');
+  }
+
+  if (blocked.length > 0) {
+    console.log(
+      '[Terranoova Save Guard] (merge saat login) Field kosong dicegah menimpa data yang sudah ada:',
+      blocked,
+    );
+  }
+
+  return {
+    merged: {
+      ktp: mergedKtp,
+      progress: {
+        gold,
+        diamond,
+        xp,
+        level,
+        visited: mergedStamps,
+      },
+      house: mergedHouse,
+      houseTimerCompleted: cloudState.houseTimerCompleted,
+    },
+    backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
+  };
+}
+
+export async function safeMergeUserToCloud(
+  uid: string,
+  incomingPatch: Record<string, unknown>,
+): Promise<void> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    const snap = await getDoc(userRef);
+    const existingData = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const safePayload: Record<string, unknown> = {};
+    const blocked: string[] = [];
+
+    for (const [key, val] of Object.entries(incomingPatch)) {
+      if (key === 'updatedAt') continue;
+
+      const existingVal = existingData[key];
+
+      // Special strict guard for firstHouse
+      if (key === 'firstHouse') {
+        const hasExistingHouse = isValidCloudHouseDoc(existingVal);
+        const hasIncomingHouse = isValidCloudHouseDoc(val);
+        if (!hasIncomingHouse) {
+          if (hasExistingHouse || !isEmptyFieldValue(existingVal)) {
+            blocked.push('firstHouse');
+          }
+          continue;
+        }
+        safePayload.firstHouse = hasExistingHouse
+          ? mergeHousePreservingFields(existingVal, val, blocked)
+          : val;
+        continue;
+      }
+
+      // Special union guard for stamps map
+      if (key === 'stamps') {
+        const existingStamps = isPlainRecord(existingVal) ? existingVal : {};
+        const incomingStamps = isPlainRecord(val) ? val : {};
+        const existingCount = Object.keys(existingStamps).length;
+        const incomingCount = Object.keys(incomingStamps).length;
+        if (incomingCount === 0 && existingCount > 0) {
+          blocked.push('stamps');
+          continue;
+        }
+        if (incomingCount > 0) {
+          safePayload.stamps = { ...existingStamps, ...incomingStamps };
+        }
+        continue;
+      }
+
+      // Block 0 from overwriting non-zero gold/xp/level
+      if (ZERO_PROTECTED_FIELDS.has(key)) {
+        const incomingNum = typeof val === 'number' && Number.isFinite(val) ? Math.floor(val) : null;
+        const existingNum =
+          typeof existingVal === 'number' && Number.isFinite(existingVal)
+            ? Math.floor(existingVal)
+            : 0;
+        if (incomingNum === null || (incomingNum <= 0 && existingNum > 0)) {
+          blocked.push(key);
+          continue;
+        }
+        safePayload[key] = incomingNum;
+        continue;
+      }
+
+      // General guard against empty values overwriting non-empty existing cloud values
+      if (isEmptyFieldValue(val)) {
+        if (!isEmptyFieldValue(existingVal)) {
+          blocked.push(key);
+        }
+        continue;
+      }
+
+      safePayload[key] = val;
+    }
+
+    if (blocked.length > 0) {
+      console.log(
+        '[Terranoova Save Guard] (Firestore) Field kosong dicegah menimpa data lama:',
+        blocked,
+      );
+    }
+
+    if (Object.keys(safePayload).length === 0) {
+      return;
+    }
+
+    safePayload.updatedAt = serverTimestamp();
+    await setDoc(userRef, safePayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function syncStampToCloud(
   uid: string,
   progress: PassportProgress,
   countryCode: string,
 ): Promise<void> {
-  const path = `users/${uid}`;
   const code = sanitizeCountryCode(countryCode);
   const dateIso = progress.visited[code] ?? new Date().toISOString();
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      gold: clamp(Math.floor(progress.gold), 0, 1000000000),
-      xp: clamp(Math.floor(progress.xp), 0, 1000000000),
-      level: clamp(Math.floor(progress.level), 1, 10000),
-      [`stamps.${code}`]: truncate(dateIso, 40),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await safeMergeUserToCloud(uid, {
+    gold: clamp(Math.floor(progress.gold), 0, 1000000000),
+    xp: clamp(Math.floor(progress.xp), 0, 1000000000),
+    level: clamp(Math.floor(progress.level), 1, 10000),
+    stamps: {
+      [code]: truncate(dateIso, 40),
+    },
+  });
 }
 
 export async function syncHouseToCloud(
@@ -621,20 +904,18 @@ export async function syncHouseToCloud(
   house: PlayerHouse | null,
   resources?: { gold?: number; diamond?: number },
 ): Promise<void> {
-  const path = `users/${uid}`;
-  const payload: Record<string, unknown> = {
-    firstHouse: serializeHouseForCloud(house),
-    updatedAt: serverTimestamp(),
-  };
+  const serialized = serializeHouseForCloud(house);
+  const payload: Record<string, unknown> = {};
+  if (serialized) {
+    payload.firstHouse = serialized;
+  } else {
+    payload.firstHouse = null;
+  }
   if (typeof resources?.gold === 'number') {
     payload.gold = clamp(Math.floor(resources.gold), 0, 1000000000);
   }
   if (typeof resources?.diamond === 'number') {
     payload.diamond = clamp(Math.floor(resources.diamond), 0, 1000000000);
   }
-  try {
-    await updateDoc(doc(db, 'users', uid), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  await safeMergeUserToCloud(uid, payload);
 }
