@@ -301,41 +301,113 @@ export function getNextLevelThreshold(level: number): number | null {
   return CAREER_LEVEL_THRESHOLDS[Math.max(1, level)] ?? null;
 }
 
-/**
- * Durasi shift bertahap berdasarkan jumlah shift yang sudah diselesaikan pada pekerjaan ini:
- * Shift 1–20: 1 menit
- * Shift 21–40: 2 menit
- * Shift 41–70: 3 menit
- * Shift 71–110: 5 menit
- * Shift 111+: 10 menit
- */
-export function getShiftDurationMinutes(totalShift: number): number {
-  const safe = Math.max(0, Math.floor(Number.isFinite(totalShift) ? totalShift : 0));
-  if (safe < 20) return 1;
-  if (safe < 40) return 2;
-  if (safe < 70) return 3;
-  if (safe < 110) return 5;
-  return 10;
+export interface ShiftStageInfo {
+  totalCompletedShifts: number;
+  nextShiftNumber: number;
+  durationMin: number;
+  efficiency: number;
+  efficiencyPct: number;
+  nextStageAtShift: number | null;
+  nextDurationMin: number | null;
+}
+
+export function getTotalCompletedShifts(jobSkills: JobSkillsMap | null | undefined): number {
+  if (!jobSkills || typeof jobSkills !== 'object') return 0;
+  let total = 0;
+  for (const entry of Object.values(jobSkills)) {
+    if (entry && typeof entry.totalShift === 'number' && Number.isFinite(entry.totalShift)) {
+      total += Math.max(0, Math.floor(entry.totalShift));
+    }
+  }
+  return total;
 }
 
 /**
- * Pengali upah berdasarkan durasi shift.
- * Total upah naik untuk shift lebih lama, tetapi upah per menit sedikit turun.
+ * Tahapan durasi & efisiensi gaji per menit berdasarkan nomor shift berikutnya
+ * dari TOTAL shift semua pekerjaan yang sudah pernah diambil gajinya:
+ * - Shift ke-1 s/d 5:   1 menit, efisiensi 100%
+ * - Shift ke-6 s/d 10:  2 menit, efisiensi 95%
+ * - Shift ke-11 s/d 20: 3 menit, efisiensi 90%
+ * - Shift ke-21 s/d 40: 5 menit, efisiensi 85%
+ * - Shift ke-41 ke atas: 10 menit, efisiensi 80%
  */
+export function getGlobalShiftStage(totalCompletedShifts: number): ShiftStageInfo {
+  const safeTotal = Math.max(0, Math.floor(Number.isFinite(totalCompletedShifts) ? totalCompletedShifts : 0));
+  const nextShiftNumber = safeTotal + 1;
+
+  if (nextShiftNumber <= 5) {
+    return {
+      totalCompletedShifts: safeTotal,
+      nextShiftNumber,
+      durationMin: 1,
+      efficiency: 1.0,
+      efficiencyPct: 100,
+      nextStageAtShift: 6,
+      nextDurationMin: 2,
+    };
+  }
+  if (nextShiftNumber <= 10) {
+    return {
+      totalCompletedShifts: safeTotal,
+      nextShiftNumber,
+      durationMin: 2,
+      efficiency: 0.95,
+      efficiencyPct: 95,
+      nextStageAtShift: 11,
+      nextDurationMin: 3,
+    };
+  }
+  if (nextShiftNumber <= 20) {
+    return {
+      totalCompletedShifts: safeTotal,
+      nextShiftNumber,
+      durationMin: 3,
+      efficiency: 0.9,
+      efficiencyPct: 90,
+      nextStageAtShift: 21,
+      nextDurationMin: 5,
+    };
+  }
+  if (nextShiftNumber <= 40) {
+    return {
+      totalCompletedShifts: safeTotal,
+      nextShiftNumber,
+      durationMin: 5,
+      efficiency: 0.85,
+      efficiencyPct: 85,
+      nextStageAtShift: 41,
+      nextDurationMin: 10,
+    };
+  }
+  return {
+    totalCompletedShifts: safeTotal,
+    nextShiftNumber,
+    durationMin: 10,
+    efficiency: 0.8,
+    efficiencyPct: 80,
+    nextStageAtShift: null,
+    nextDurationMin: null,
+  };
+}
+
+export function getShiftDurationMinutes(totalCompletedShifts: number): number {
+  return getGlobalShiftStage(totalCompletedShifts).durationMin;
+}
+
 export function getDurationPayMultiplier(durationMin: number): number {
   switch (durationMin) {
     case 1:
-      return 1.0; // 1.00 / mnt
+      return 1.0; // 100%
     case 2:
-      return 1.88; // 0.94 / mnt
+      return 2 * 0.95; // 95%
     case 3:
-      return 2.67; // 0.89 / mnt
+      return 3 * 0.9; // 90%
     case 5:
-      return 4.2; // 0.84 / mnt
+      return 5 * 0.85; // 85%
     case 10:
-      return 7.8; // 0.78 / mnt
+      return 10 * 0.8; // 80%
     default:
-      return Math.max(1, durationMin * 0.78);
+      return Math.max(1, durationMin * 0.8);
   }
 }
 
@@ -378,15 +450,17 @@ export function calculateJobOffer(params: {
   currencyCode: string;
   jobSkill: JobSkillEntry;
   house: PlayerHouse | null;
+  totalCompletedShifts: number;
 }): CalculatedJobOffer {
-  const { job, countryCode, currencyCode, jobSkill, house } = params;
+  const { job, countryCode, currencyCode, jobSkill, house, totalCompletedShifts } = params;
   const factor = getCurrencyFactor(currencyCode);
   const totalShift = Math.max(0, Math.floor(jobSkill.totalShift || 0));
   const careerLevel = getCareerLevelFromShifts(totalShift);
-  const durationMin = getShiftDurationMinutes(totalShift);
-  const durationMult = getDurationPayMultiplier(durationMin);
+  const stage = getGlobalShiftStage(totalCompletedShifts);
+  const durationMin = stage.durationMin;
 
-  const basePay = roundCurrencyNominal(job.basePayBnd * factor * durationMult);
+  const rawBasePay = job.basePayBnd * factor * durationMin * stage.efficiency;
+  const basePay = roundCurrencyNominal(rawBasePay);
   const skillPct = Math.min(
     (MAX_CAREER_LEVEL - 1) * SKILL_BONUS_PER_LEVEL_PCT,
     (careerLevel - 1) * SKILL_BONUS_PER_LEVEL_PCT,
@@ -397,7 +471,7 @@ export function calculateJobOffer(params: {
   const houseBonusPct = getHouseSalaryBonusPct(house);
 
   const totalBonusPct = skillPct + educationPct + countryBonusPct + houseBonusPct;
-  const finalPay = roundCurrencyNominal(basePay * (1 + totalBonusPct / 100));
+  const finalPay = roundCurrencyNominal(rawBasePay * (1 + totalBonusPct / 100));
   const payPerMinute = Math.max(1, Math.round(finalPay / durationMin));
 
   return {
@@ -426,6 +500,7 @@ export function getSortedJobOffers(params: {
   house: PlayerHouse | null;
 }): CalculatedJobOffer[] {
   const { countryCode, currencyCode, jobSkills, house } = params;
+  const totalCompletedShifts = getTotalCompletedShifts(jobSkills);
   return STARTER_JOBS.map((job) =>
     calculateJobOffer({
       job,
@@ -433,6 +508,7 @@ export function getSortedJobOffers(params: {
       currencyCode,
       jobSkill: getJobSkillEntry(jobSkills, job.id),
       house,
+      totalCompletedShifts,
     }),
   ).sort((a, b) => {
     if (b.payPerMinute !== a.payPerMinute) return b.payPerMinute - a.payPerMinute;

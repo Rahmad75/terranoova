@@ -17,7 +17,9 @@ import {
   EDUCATION_LABEL,
   formatShiftCountdown,
   formatWalletAmount,
+  getGlobalShiftStage,
   getSortedJobOffers,
+  getTotalCompletedShifts,
   HOUSE_BONUS_CAP_PCT,
   JOB_BY_ID,
   SHIFT_XP_REWARD,
@@ -84,6 +86,10 @@ export function JobsSheet({
   }, [ktp]);
 
   const effectiveCurrency = (walletCurrency || citizenCountry?.currencyCode || 'USD').toUpperCase();
+
+  const shiftStage = useMemo(() => {
+    return getGlobalShiftStage(getTotalCompletedShifts(jobSkills));
+  }, [jobSkills]);
 
   const sortedOffers = useMemo(() => {
     return getSortedJobOffers({
@@ -220,6 +226,16 @@ export function JobsSheet({
                   </span>
                 </div>
               </div>
+
+              <p className="mt-2 px-1 text-[11px] font-semibold text-slate-600 flex items-center gap-1.5 tabular-nums">
+                <Clock className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                <span>
+                  Shift ke-{shiftStage.nextShiftNumber} · tahap {shiftStage.durationMin} menit
+                  {shiftStage.nextStageAtShift !== null && shiftStage.nextDurationMin !== null
+                    ? ` · naik ke ${shiftStage.nextDurationMin} menit di shift ke-${shiftStage.nextStageAtShift}`
+                    : ''}
+                </span>
+              </p>
             </div>
 
             {/* Active Shift Card */}
