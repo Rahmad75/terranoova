@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Check, ChevronDown, Globe2, Home, Search, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronDown, Globe2, Home, Loader2, Search, ShieldCheck, X } from 'lucide-react';
 import { ALL_COUNTRIES, type Country } from '../data/countries';
 import {
   generateKtpNumber,
@@ -11,24 +11,55 @@ import { AVATAR_OPTIONS, PlayerAvatar } from './PlayerAvatar';
 
 interface KtpOnboardingModalProps {
   isOpen: boolean;
-  onCreateKtp: (ktp: PlayerKtp) => void;
+  initialCountryCode?: string;
+  initialAvatarId?: string;
+  initialError?: string | null;
+  onCreateKtp: (ktp: PlayerKtp) => Promise<{ ok: boolean; error?: string }>;
   onStartHunting: (ktp: PlayerKtp) => void;
 }
 
 export function KtpOnboardingModal({
   isOpen,
+  initialCountryCode,
+  initialAvatarId,
+  initialError = null,
   onCreateKtp,
   onStartHunting,
 }: KtpOnboardingModalProps) {
   const [username, setUsername] = useState('');
   const [selectedCountry, setSelectedCountry] = useState<Country | null>(
-    () => ALL_COUNTRIES.find((c) => c.code === 'ID') ?? ALL_COUNTRIES[0],
+    () =>
+      ALL_COUNTRIES.find((c) => c.code === (initialCountryCode || 'ID')) ??
+      ALL_COUNTRIES.find((c) => c.code === 'ID') ??
+      ALL_COUNTRIES[0],
   );
-  const [selectedAvatarId, setSelectedAvatarId] = useState(AVATAR_OPTIONS[0].id);
+  const [selectedAvatarId, setSelectedAvatarId] = useState(
+    () => initialAvatarId || AVATAR_OPTIONS[0].id,
+  );
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [countrySearch, setCountrySearch] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdKtp, setCreatedKtp] = useState<PlayerKtp | null>(null);
+
+  useEffect(() => {
+    if (initialCountryCode) {
+      const found = ALL_COUNTRIES.find((c) => c.code === initialCountryCode.toUpperCase());
+      if (found) setSelectedCountry(found);
+    }
+  }, [initialCountryCode]);
+
+  useEffect(() => {
+    if (initialAvatarId) {
+      setSelectedAvatarId(initialAvatarId);
+    }
+  }, [initialAvatarId]);
+
+  useEffect(() => {
+    if (initialError) {
+      setErrorMsg(initialError);
+    }
+  }, [initialError]);
 
   const filteredCountries = useMemo(() => {
     const q = countrySearch.trim().toLowerCase();
@@ -44,10 +75,11 @@ export function KtpOnboardingModal({
   const trimmedUsername = username.trim();
   const usernameOk = isValidUsername(trimmedUsername);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!usernameOk) {
-      setErrorMsg('Username harus 3–16 karakter (hanya huruf, angka, atau underscore).');
+      setErrorMsg('Username harus 3–20 karakter (hanya huruf, angka, atau underscore).');
       return;
     }
     if (!selectedCountry) {
@@ -55,15 +87,24 @@ export function KtpOnboardingModal({
       return;
     }
     setErrorMsg(null);
-    const ktp: PlayerKtp = {
-      username: trimmedUsername,
-      countryCode: selectedCountry.code,
-      avatarId: selectedAvatarId,
-      ktpNumber: generateKtpNumber(selectedCountry.code),
-      issuedAtIso: new Date().toISOString(),
-    };
-    onCreateKtp(ktp);
-    setCreatedKtp(ktp);
+    setIsSubmitting(true);
+    try {
+      const ktp: PlayerKtp = {
+        username: trimmedUsername,
+        countryCode: selectedCountry.code,
+        avatarId: selectedAvatarId,
+        ktpNumber: generateKtpNumber(selectedCountry.code),
+        issuedAtIso: new Date().toISOString(),
+      };
+      const result = await onCreateKtp(ktp);
+      if (!result.ok) {
+        setErrorMsg(result.error ?? 'Username sudah dipakai, coba yang lain');
+        return;
+      }
+      setCreatedKtp(ktp);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -135,13 +176,14 @@ export function KtpOnboardingModal({
                     setUsername(e.target.value);
                     if (errorMsg) setErrorMsg(null);
                   }}
-                  maxLength={16}
+                  maxLength={20}
+                  disabled={isSubmitting}
                   placeholder="contoh: Penjelajah_01"
                   autoComplete="off"
                   className="w-full h-11 px-3.5 rounded-xl bg-slate-100/90 border border-slate-200/80 text-[14px] font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:bg-white transition-all"
                 />
                 <p className="mt-1 text-[11px] text-slate-400">
-                  3–16 karakter: huruf, angka, atau underscore (_).
+                  3–20 karakter: huruf, angka, atau underscore (_). Tidak bisa diganti setelah KTP terbit.
                 </p>
               </div>
 
@@ -279,9 +321,11 @@ export function KtpOnboardingModal({
             <div className="px-5 py-4 border-t border-slate-100 shrink-0 bg-white">
               <button
                 type="submit"
-                className="w-full h-12 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 active:scale-[0.98] text-white text-[14.5px] font-extrabold shadow-[0_8px_22px_rgba(13,148,136,0.3)] transition-all cursor-pointer"
+                disabled={isSubmitting}
+                className="w-full h-12 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 active:scale-[0.98] disabled:opacity-65 text-white text-[14.5px] font-extrabold shadow-[0_8px_22px_rgba(13,148,136,0.3)] flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
-                Terbitkan KTP
+                {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                {isSubmitting ? 'Memeriksa & Menyimpan…' : 'Terbitkan KTP'}
               </button>
             </div>
           </form>

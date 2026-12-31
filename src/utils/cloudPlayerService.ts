@@ -1,0 +1,517 @@
+import {
+  doc,
+  getDoc,
+  runTransaction,
+  serverTimestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { ALL_COUNTRIES } from '../data/countries';
+import {
+  calculateLevel,
+  loadPassportProgress,
+  PASSPORT_STORAGE_KEY,
+  type PassportProgress,
+} from './passportStorage';
+import {
+  getHouseTier,
+  HOUSE_STORAGE_KEY,
+  isValidUsername,
+  KTP_STORAGE_KEY,
+  loadHouse,
+  loadKtp,
+  reconcileHouseTimer,
+  type PlayerHouse,
+  type PlayerKtp,
+} from './playerStorage';
+
+export const MIGRATION_FLAG_KEY = 'terranoova_cloud_migrated_v1';
+
+interface CloudHousePoint {
+  lng: number;
+  lat: number;
+}
+
+export interface CloudFirstHouse {
+  countryCode: string;
+  countryName: string;
+  cityName: string;
+  lng: number;
+  lat: number;
+  footprintRingPoints: CloudHousePoint[];
+  baseAreaM2: number;
+  isRare: boolean;
+  tier?: string;
+  tierLabel?: string;
+  incomeBonusPct?: number;
+  category?: string;
+  categoryLabel?: string;
+  categoryBonusLabel?: string;
+  categoryIncomeBonusPct?: number;
+  upgradeDiscountPct?: number;
+  distanceFromCenterM?: number;
+  percentile?: number;
+  rank?: number;
+  comparedCount?: number;
+  level: number;
+  pendingLevel: number | null;
+  buildStartedAt: number | null;
+  buildEndsAt: number | null;
+  claimedAtIso: string;
+}
+
+export interface CloudUserDoc {
+  uid: string;
+  email: string;
+  username: string;
+  usernameLower: string;
+  citizenshipCode: string;
+  citizenshipName: string;
+  avatarId: string;
+  ktpNumber: string;
+  citizenSince: string;
+  gold: number;
+  diamond: number;
+  xp: number;
+  level: number;
+  stamps: Record<string, string>;
+  firstHouse: CloudFirstHouse | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface HydratedPlayerState {
+  ktp: PlayerKtp;
+  progress: PassportProgress;
+  house: PlayerHouse | null;
+  houseTimerCompleted?: boolean;
+}
+
+export interface LegacyLocalBundle {
+  hasAnyData: boolean;
+  ktp: PlayerKtp | null;
+  progress: PassportProgress;
+  house: PlayerHouse | null;
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+function truncate(str: string, maxLen: number, fallback = '-'): string {
+  const clean = str.trim();
+  if (!clean) return fallback.slice(0, maxLen);
+  return clean.slice(0, maxLen);
+}
+
+function sanitizeCountryCode(code: string): string {
+  const upper = code.toUpperCase().replace(/[^A-Z]/g, '');
+  if (upper.length >= 2 && upper.length <= 3) return upper;
+  return 'ID';
+}
+
+function serializeRing(ring: [number, number][]): CloudHousePoint[] {
+  const safe = ring
+    .filter(
+      (pt) =>
+        Array.isArray(pt) &&
+        pt.length >= 2 &&
+        Number.isFinite(pt[0]) &&
+        Number.isFinite(pt[1]),
+    )
+    .map((pt) => ({
+      lng: clamp(Number(pt[0]), -180, 180),
+      lat: clamp(Number(pt[1]), -90, 90),
+    }));
+
+  if (safe.length <= 500) return safe;
+  // Downsample proportionally while keeping polygon closed
+  const step = safe.length / 499;
+  const sampled: CloudHousePoint[] = [];
+  for (let i = 0; i < 499; i++) {
+    sampled.push(safe[Math.floor(i * step)]);
+  }
+  sampled.push(safe[safe.length - 1]);
+  return sampled;
+}
+
+export function serializeHouseForCloud(house: PlayerHouse | null): CloudFirstHouse | null {
+  if (!house) return null;
+  const points = serializeRing(house.footprintRing);
+  if (points.length < 3) return null;
+
+  const base: CloudFirstHouse = {
+    countryCode: sanitizeCountryCode(house.countryCode),
+    countryName: truncate(house.countryName, 100, house.countryCode),
+    cityName: truncate(house.cityName, 100, '-'),
+    lng: clamp(Number.isFinite(house.lng) ? house.lng : points[0].lng, -180, 180),
+    lat: clamp(Number.isFinite(house.lat) ? house.lat : points[0].lat, -90, 90),
+    footprintRingPoints: points,
+    baseAreaM2: clamp(Number.isFinite(house.baseAreaM2) && house.baseAreaM2 > 0 ? house.baseAreaM2 : 1, 0.01, 1000000),
+    isRare: Boolean(house.isRare),
+    level: clamp(Math.floor(Number.isFinite(house.level) ? house.level : 1), 1, 10),
+    pendingLevel:
+      typeof house.pendingLevel === 'number' && Number.isFinite(house.pendingLevel)
+        ? clamp(Math.floor(house.pendingLevel), 1, 10)
+        : null,
+    buildStartedAt:
+      typeof house.buildStartedAt === 'number' && Number.isFinite(house.buildStartedAt) && house.buildStartedAt >= 0
+        ? Math.floor(house.buildStartedAt)
+        : null,
+    buildEndsAt:
+      typeof house.buildEndsAt === 'number' && Number.isFinite(house.buildEndsAt) && house.buildEndsAt >= 0
+        ? Math.floor(house.buildEndsAt)
+        : null,
+    claimedAtIso: truncate(house.claimedAtIso || new Date().toISOString(), 40, new Date().toISOString()),
+  };
+
+  // Optional fields: include only when defined (Firestore rejects undefined values)
+  if (typeof house.tier === 'string') base.tier = truncate(house.tier, 32);
+  if (typeof house.tierLabel === 'string') base.tierLabel = truncate(house.tierLabel, 40);
+  if (typeof house.incomeBonusPct === 'number' && Number.isFinite(house.incomeBonusPct)) {
+    base.incomeBonusPct = clamp(house.incomeBonusPct, 0, 200);
+  }
+  if (typeof house.category === 'string') base.category = truncate(house.category, 32);
+  if (typeof house.categoryLabel === 'string') base.categoryLabel = truncate(house.categoryLabel, 60);
+  if (typeof house.categoryBonusLabel === 'string') {
+    base.categoryBonusLabel = truncate(house.categoryBonusLabel, 60);
+  }
+  if (typeof house.categoryIncomeBonusPct === 'number' && Number.isFinite(house.categoryIncomeBonusPct)) {
+    base.categoryIncomeBonusPct = clamp(house.categoryIncomeBonusPct, 0, 200);
+  }
+  if (typeof house.upgradeDiscountPct === 'number' && Number.isFinite(house.upgradeDiscountPct)) {
+    base.upgradeDiscountPct = clamp(house.upgradeDiscountPct, 0, 90);
+  }
+  if (typeof house.distanceFromCenterM === 'number' && Number.isFinite(house.distanceFromCenterM)) {
+    base.distanceFromCenterM = clamp(house.distanceFromCenterM, 0, 1000000);
+  }
+  if (typeof house.percentile === 'number' && Number.isFinite(house.percentile)) {
+    base.percentile = clamp(house.percentile, 0, 100);
+  }
+  if (typeof house.rank === 'number' && Number.isFinite(house.rank)) {
+    base.rank = clamp(house.rank, 0, 1000000);
+  }
+  if (typeof house.comparedCount === 'number' && Number.isFinite(house.comparedCount)) {
+    base.comparedCount = clamp(house.comparedCount, 0, 1000000);
+  }
+
+  return base;
+}
+
+export function deserializeHouseFromCloud(h: CloudFirstHouse | null | undefined): PlayerHouse | null {
+  if (!h || !Array.isArray(h.footprintRingPoints) || h.footprintRingPoints.length < 3) {
+    return null;
+  }
+  const derivedTier = getHouseTier(h.baseAreaM2);
+  const parsed: PlayerHouse = {
+    countryCode: h.countryCode.toUpperCase(),
+    countryName: h.countryName,
+    cityName: h.cityName,
+    lng: h.lng,
+    lat: h.lat,
+    footprintRing: h.footprintRingPoints.map((pt) => [pt.lng, pt.lat]),
+    baseAreaM2: h.baseAreaM2,
+    isRare: Boolean(h.isRare),
+    tier: (h.tier as PlayerHouse['tier']) ?? derivedTier.id,
+    tierLabel: h.tierLabel ?? derivedTier.label,
+    incomeBonusPct: typeof h.incomeBonusPct === 'number' ? h.incomeBonusPct : derivedTier.incomeBonusPct,
+    category: h.category as PlayerHouse['category'],
+    categoryLabel: h.categoryLabel,
+    categoryBonusLabel: h.categoryBonusLabel,
+    categoryIncomeBonusPct: typeof h.categoryIncomeBonusPct === 'number' ? h.categoryIncomeBonusPct : 0,
+    upgradeDiscountPct: typeof h.upgradeDiscountPct === 'number' ? h.upgradeDiscountPct : 0,
+    distanceFromCenterM: typeof h.distanceFromCenterM === 'number' ? h.distanceFromCenterM : undefined,
+    percentile: typeof h.percentile === 'number' ? h.percentile : undefined,
+    rank: typeof h.rank === 'number' ? h.rank : undefined,
+    comparedCount: typeof h.comparedCount === 'number' ? h.comparedCount : undefined,
+    level: clamp(Math.floor(h.level), 1, 10),
+    pendingLevel: typeof h.pendingLevel === 'number' ? h.pendingLevel : null,
+    buildStartedAt: typeof h.buildStartedAt === 'number' ? h.buildStartedAt : null,
+    buildEndsAt: typeof h.buildEndsAt === 'number' ? h.buildEndsAt : null,
+    claimedAtIso: h.claimedAtIso,
+  };
+  return reconcileHouseTimer(parsed, Date.now());
+}
+
+export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState {
+  const xp = Math.max(0, Math.floor(docData.xp || 0));
+  const stamps: Record<string, string> = {};
+  if (docData.stamps && typeof docData.stamps === 'object') {
+    for (const [k, v] of Object.entries(docData.stamps)) {
+      if (typeof v === 'string' && v.length > 0) {
+        stamps[k.toUpperCase()] = v;
+      }
+    }
+  }
+  const rawHouse = deserializeHouseFromCloud(docData.firstHouse);
+  const houseTimerCompleted = Boolean(
+    docData.firstHouse &&
+      docData.firstHouse.pendingLevel !== null &&
+      rawHouse &&
+      rawHouse.pendingLevel === null,
+  );
+  return {
+    ktp: {
+      username: docData.username,
+      countryCode: docData.citizenshipCode,
+      avatarId: docData.avatarId,
+      ktpNumber: docData.ktpNumber,
+      issuedAtIso: docData.citizenSince,
+    },
+    progress: {
+      gold: Math.max(0, Math.floor(docData.gold || 0)),
+      diamond: Math.max(0, Math.floor(docData.diamond || 0)),
+      xp,
+      level: calculateLevel(xp),
+      visited: stamps,
+    },
+    house: rawHouse,
+    houseTimerCompleted,
+  };
+}
+
+export function isLegacyDataMigrated(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return Boolean(window.localStorage.getItem(MIGRATION_FLAG_KEY));
+  } catch {
+    return true;
+  }
+}
+
+export function markLegacyDataMigrated(uid: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      MIGRATION_FLAG_KEY,
+      JSON.stringify({ uid, migratedAt: new Date().toISOString() }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function readLegacyLocalBundle(): LegacyLocalBundle {
+  const ktp = loadKtp();
+  const progress = loadPassportProgress();
+  const house = loadHouse();
+
+  let hasRawKeys = false;
+  if (typeof window !== 'undefined') {
+    try {
+      hasRawKeys = Boolean(
+        window.localStorage.getItem(KTP_STORAGE_KEY) ||
+          window.localStorage.getItem(PASSPORT_STORAGE_KEY) ||
+          window.localStorage.getItem(HOUSE_STORAGE_KEY),
+      );
+    } catch {
+      hasRawKeys = false;
+    }
+  }
+
+  const hasProgress =
+    progress.gold > 0 ||
+    progress.diamond > 0 ||
+    progress.xp > 0 ||
+    Object.keys(progress.visited).length > 0;
+
+  return {
+    hasAnyData: Boolean(hasRawKeys && (ktp || hasProgress || house)),
+    ktp,
+    progress,
+    house,
+  };
+}
+
+export async function loadCloudProfile(uid: string): Promise<HydratedPlayerState | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as CloudUserDoc;
+    return hydrateFromCloudDoc(data);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function isUsernameAvailable(rawUsername: string): Promise<boolean> {
+  const trimmed = rawUsername.trim();
+  if (!isValidUsername(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  const path = `usernames/${lower}`;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', lower));
+    return !snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export type CreateProfileResult =
+  | { ok: true; state: HydratedPlayerState }
+  | { ok: false; reason: 'username_taken' | 'invalid_username' | 'profile_exists' };
+
+function sanitizeStamps(visited: Record<string, string>): Record<string, string> {
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(visited)) {
+    if (count >= 200) break;
+    const code = k.toUpperCase().replace(/[^A-Z]/g, '');
+    if (code.length >= 2 && code.length <= 3 && typeof v === 'string' && v.length > 0) {
+      result[code] = truncate(v, 40);
+      count++;
+    }
+  }
+  return result;
+}
+
+export async function createCloudProfileWithUsername(params: {
+  user: User;
+  ktp: PlayerKtp;
+  initialProgress?: PassportProgress;
+  initialHouse?: PlayerHouse | null;
+}): Promise<CreateProfileResult> {
+  const { user, ktp, initialProgress, initialHouse } = params;
+  const username = ktp.username.trim();
+  if (!isValidUsername(username)) {
+    return { ok: false, reason: 'invalid_username' };
+  }
+
+  const usernameLower = username.toLowerCase();
+  const countryCode = sanitizeCountryCode(ktp.countryCode);
+  const countryMeta = ALL_COUNTRIES.find((c) => c.code === countryCode);
+  const citizenshipName = truncate(countryMeta?.name ?? countryCode, 100, countryCode);
+  const avatarId = truncate(ktp.avatarId.replace(/[^a-zA-Z0-9_-]/g, ''), 32, 'av-01');
+  const ktpNumberMatch = /^[A-Z]{2,3}-[0-9]{6}$/.test(ktp.ktpNumber)
+    ? ktp.ktpNumber
+    : `${countryCode}-${Math.floor(100000 + Math.random() * 900000)}`;
+  const citizenSince = truncate(ktp.issuedAtIso || new Date().toISOString(), 40);
+
+  const gold = clamp(Math.floor(initialProgress?.gold ?? 0), 0, 1000000000);
+  const diamond = clamp(Math.floor(initialProgress?.diamond ?? 0), 0, 1000000000);
+  const xp = clamp(Math.floor(initialProgress?.xp ?? 0), 0, 1000000000);
+  const level = calculateLevel(xp);
+  const stamps = sanitizeStamps(initialProgress?.visited ?? {});
+  const firstHouse = serializeHouseForCloud(initialHouse ?? null);
+
+  const usernameRef = doc(db, 'usernames', usernameLower);
+  const userRef = doc(db, 'users', user.uid);
+
+  try {
+    const txOutcome = await runTransaction(db, async (tx) => {
+      const existingUsername = await tx.get(usernameRef);
+      if (existingUsername.exists()) {
+        return 'username_taken' as const;
+      }
+      const existingUser = await tx.get(userRef);
+      if (existingUser.exists()) {
+        return 'profile_exists' as const;
+      }
+
+      tx.set(usernameRef, {
+        uid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(userRef, {
+        uid: user.uid,
+        email: truncate(user.email ?? '', 254, ''),
+        username,
+        usernameLower,
+        citizenshipCode: countryCode,
+        citizenshipName,
+        avatarId,
+        ktpNumber: ktpNumberMatch,
+        citizenSince,
+        gold,
+        diamond,
+        xp,
+        level,
+        stamps,
+        firstHouse,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return 'ok' as const;
+    });
+
+    if (txOutcome !== 'ok') {
+      return { ok: false, reason: txOutcome };
+    }
+
+    return {
+      ok: true,
+      state: {
+        ktp: {
+          username,
+          countryCode,
+          avatarId,
+          ktpNumber: ktpNumberMatch,
+          issuedAtIso: citizenSince,
+        },
+        progress: {
+          gold,
+          diamond,
+          xp,
+          level,
+          visited: stamps,
+        },
+        house: deserializeHouseFromCloud(firstHouse),
+      },
+    };
+  } catch (error) {
+    // Handle race condition if another player grabbed the same username simultaneously
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (msg.includes('already exists')) {
+      return { ok: false, reason: 'username_taken' };
+    }
+    handleFirestoreError(error, OperationType.CREATE, `users/${user.uid}`);
+  }
+}
+
+export async function syncStampToCloud(
+  uid: string,
+  progress: PassportProgress,
+  countryCode: string,
+): Promise<void> {
+  const path = `users/${uid}`;
+  const code = sanitizeCountryCode(countryCode);
+  const dateIso = progress.visited[code] ?? new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      gold: clamp(Math.floor(progress.gold), 0, 1000000000),
+      xp: clamp(Math.floor(progress.xp), 0, 1000000000),
+      level: clamp(Math.floor(progress.level), 1, 10000),
+      [`stamps.${code}`]: truncate(dateIso, 40),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncHouseToCloud(
+  uid: string,
+  house: PlayerHouse | null,
+  resources?: { gold?: number; diamond?: number },
+): Promise<void> {
+  const path = `users/${uid}`;
+  const payload: Record<string, unknown> = {
+    firstHouse: serializeHouseForCloud(house),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof resources?.gold === 'number') {
+    payload.gold = clamp(Math.floor(resources.gold), 0, 1000000000);
+  }
+  if (typeof resources?.diamond === 'number') {
+    payload.diamond = clamp(Math.floor(resources.diamond), 0, 1000000000);
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, Compass, Sparkles, Stamp, X } from 'lucide-react';
+import { Award, Compass, LogOut, Sparkles, Stamp, X } from 'lucide-react';
 import { ALL_COUNTRIES, type Country } from '../data/countries';
 import {
   formatStampDate,
@@ -20,6 +20,7 @@ interface ProfileSheetProps {
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
   onOpenWorldSheet: () => void;
+  onLogout?: () => void;
 }
 
 export function ProfileSheet({
@@ -29,6 +30,7 @@ export function ProfileSheet({
   onClose,
   onSelectCountry,
   onOpenWorldSheet,
+  onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
 
@@ -99,20 +101,41 @@ export function ProfileSheet({
               <h2 className="text-[18px] font-extrabold tracking-tight text-slate-900 truncate">
                 {ktp?.username ?? 'Player'}
               </h2>
-              <p className="text-[12px] font-semibold text-teal-700 tabular-nums">
+              {ktp && (() => {
+                const citizenCountry = ALL_COUNTRIES.find((c) => c.code === ktp.countryCode);
+                return (
+                  <p className="text-[11.5px] font-bold text-slate-600 truncate flex items-center gap-1">
+                    <span className="leading-none shrink-0">{citizenCountry?.flag ?? '🌍'}</span>
+                    <span className="truncate">{citizenCountry?.name ?? ktp.countryCode}</span>
+                  </p>
+                );
+              })()}
+              <p className="text-[11.5px] font-semibold text-teal-700 tabular-nums">
                 Level {progress.level} · {progress.gold} Gold · {progress.xp} XP
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup profil"
-            className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1 h-9 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-700 text-[12px] font-bold transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup profil"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* KTP Terranoova Card */}

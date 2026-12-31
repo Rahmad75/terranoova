@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
 import type * as maplibregl from 'maplibre-gl';
+import { AuthScreen } from './components/AuthScreen';
 import { BottomNav, type NavTabId } from './components/BottomNav';
 import {
   BuildingClaimPopup,
@@ -27,12 +30,23 @@ import {
   getInstantFinishDiamondCost,
   HOUSE_LEVELS,
 } from './data/houseLevels';
+import { auth } from './firebase';
+import {
+  createCloudProfileWithUsername,
+  isLegacyDataMigrated,
+  isUsernameAvailable,
+  loadCloudProfile,
+  markLegacyDataMigrated,
+  readLegacyLocalBundle,
+  syncHouseToCloud,
+  syncStampToCloud,
+} from './utils/cloudPlayerService';
 import {
   scanCapitalHouseSuggestions,
   type HouseSuggestion,
 } from './utils/houseSuggestions';
 import {
-  loadPassportProgress,
+  savePassportProgress,
   spendDiamondInProgress,
   spendGoldInProgress,
   stampCountryInProgress,
@@ -41,8 +55,6 @@ import {
 import {
   evaluateBuildingClaim,
   getDiscountedUpgradeCost,
-  loadHouse,
-  loadKtp,
   loadSuggestionQuota,
   MAX_DAILY_SUGGESTION_REROLLS,
   reconcileHouseTimer,
@@ -61,11 +73,33 @@ const TAB_LABELS: Record<Exclude<NavTabId, 'dunia' | 'diri' | 'rumah'>, string> 
   berita: 'Berita',
 };
 
+const EMPTY_PROGRESS: PassportProgress = {
+  gold: 0,
+  diamond: 0,
+  xp: 0,
+  level: 1,
+  visited: {},
+};
+
 export default function App() {
-  const [ktp, setKtp] = useState<PlayerKtp | null>(() => loadKtp());
-  const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(() => loadKtp() === null);
-  const [house, setHouse] = useState<PlayerHouse | null>(() => loadHouse());
-  const [progress, setProgress] = useState<PassportProgress>(() => loadPassportProgress());
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+
+  const [ktp, setKtp] = useState<PlayerKtp | null>(null);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
+  const [onboardingDefaults, setOnboardingDefaults] = useState<{
+    countryCode?: string;
+    avatarId?: string;
+    error?: string | null;
+  }>({});
+  const pendingLegacyRef = useRef<{
+    progress: PassportProgress;
+    house: PlayerHouse | null;
+  } | null>(null);
+
+  const [house, setHouse] = useState<PlayerHouse | null>(null);
+  const [progress, setProgress] = useState<PassportProgress>(EMPTY_PROGRESS);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -89,29 +123,162 @@ export default function App() {
   const [activeSuggestion, setActiveSuggestion] = useState<HouseSuggestion | null>(null);
   const [suggestionFlyTrigger, setSuggestionFlyTrigger] = useState(0);
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
+  const hydratedHouseRef = useRef<PlayerHouse | null>(null);
+  hydratedHouseRef.current = house;
+
+  // Auth gate & Firestore hydration + one-time legacy localStorage migration
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+
+      if (!user) {
+        setAuthUser(null);
+        setAuthReady(true);
+        setProfileLoading(false);
+        setKtp(null);
+        setHouse(null);
+        setProgress(EMPTY_PROGRESS);
+        setIsOnboardingOpen(false);
+        setOnboardingDefaults({});
+        pendingLegacyRef.current = null;
+        setSelectedCountry(null);
+        setIsCountryPanelOpen(false);
+        setIsWorldSheetOpen(false);
+        setIsProfileOpen(false);
+        setIsHouseOpen(false);
+        setIsChatOpen(false);
+        setActiveSuggestion(null);
+        setSuggestions([]);
+        setTappedBuilding(null);
+        setWrongCountryName(null);
+        return;
+      }
+
+      setAuthUser(user);
+      setAuthReady(true);
+      setProfileLoading(true);
+      setOnboardingDefaults({});
+      pendingLegacyRef.current = null;
+
+      try {
+        const cloudState = await loadCloudProfile(user.uid);
+        if (!active) return;
+
+        if (cloudState) {
+          // Cloud account already has data -> always prioritize cloud
+          setKtp(cloudState.ktp);
+          setProgress(cloudState.progress);
+          setHouse(cloudState.house);
+          setIsOnboardingOpen(false);
+          saveKtp(cloudState.ktp);
+          savePassportProgress(cloudState.progress);
+          if (cloudState.house) saveHouse(cloudState.house);
+          markLegacyDataMigrated(user.uid);
+          // If house upgrade timer finished while offline, sync the completed level once
+          if (cloudState.house && cloudState.houseTimerCompleted) {
+            void syncHouseToCloud(user.uid, cloudState.house).catch(() => {});
+          }
+          return;
+        }
+
+        // Cloud account is empty -> check for unmigrated legacy localStorage data
+        if (!isLegacyDataMigrated()) {
+          const legacy = readLegacyLocalBundle();
+          if (legacy.hasAnyData && legacy.ktp) {
+            const migrated = await createCloudProfileWithUsername({
+              user,
+              ktp: legacy.ktp,
+              initialProgress: legacy.progress,
+              initialHouse: legacy.house,
+            });
+            if (!active) return;
+
+            if (migrated.ok) {
+              markLegacyDataMigrated(user.uid);
+              setKtp(migrated.state.ktp);
+              setProgress(migrated.state.progress);
+              setHouse(migrated.state.house);
+              setIsOnboardingOpen(false);
+              setNotice('Data lamamu berhasil dipindahkan ke cloud.');
+              return;
+            }
+
+            // Old username is already taken or invalid -> keep legacy progress/house for onboarding
+            pendingLegacyRef.current = {
+              progress: legacy.progress,
+              house: legacy.house,
+            };
+            setOnboardingDefaults({
+              countryCode: legacy.ktp.countryCode,
+              avatarId: legacy.ktp.avatarId,
+              error:
+                migrated.reason === 'username_taken'
+                  ? 'Username lama sudah dipakai, coba yang lain'
+                  : null,
+            });
+            setKtp(null);
+            setProgress(legacy.progress);
+            setHouse(legacy.house);
+            setIsOnboardingOpen(true);
+            return;
+          }
+
+          if (legacy.hasAnyData) {
+            pendingLegacyRef.current = {
+              progress: legacy.progress,
+              house: legacy.house,
+            };
+            setProgress(legacy.progress);
+            setHouse(legacy.house);
+          }
+        }
+
+        setKtp(null);
+        setIsOnboardingOpen(true);
+      } catch {
+        if (!active) return;
+        setNotice('Gagal memuat data akun dari server. Coba muat ulang.');
+        setIsOnboardingOpen(true);
+      } finally {
+        if (active) setProfileLoading(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 2600);
+    const timer = window.setTimeout(() => setNotice(null), 2800);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
   // Keep real-time house construction timer reconciled even when Menu Rumah is closed
   useEffect(() => {
     if (!house || house.pendingLevel === null || house.buildEndsAt === null) return;
+    const uid = authUser?.uid;
     const timer = window.setInterval(() => {
-      setHouse((current) => {
-        if (!current) return current;
-        const reconciled = reconcileHouseTimer(current, Date.now());
-        if (reconciled !== current) {
-          saveHouse(reconciled);
-          setNotice(`Pembangunan selesai! Rumahmu kini Level ${reconciled.level}.`);
+      const current = hydratedHouseRef.current;
+      if (!current) return;
+      const reconciled = reconcileHouseTimer(current, Date.now());
+      if (reconciled !== current) {
+        hydratedHouseRef.current = reconciled;
+        saveHouse(reconciled);
+        setHouse(reconciled);
+        setNotice(`Pembangunan selesai! Rumahmu kini Level ${reconciled.level}.`);
+        if (uid) {
+          void syncHouseToCloud(uid, reconciled).catch(() => {
+            setNotice('Gagal menyinkronkan level rumah ke cloud.');
+          });
         }
-        return reconciled;
-      });
+      }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [house?.pendingLevel, house?.buildEndsAt]);
+  }, [house?.pendingLevel, house?.buildEndsAt, authUser?.uid]);
 
   const citizenshipCountry = useMemo(() => {
     if (!ktp) return null;
@@ -131,10 +298,67 @@ export default function App() {
     mapInstanceRef.current = map;
   }, []);
 
-  const handleCreateKtp = useCallback((newKtp: PlayerKtp) => {
-    saveKtp(newKtp);
-    setKtp(newKtp);
-  }, []);
+  const handleCreateKtp = useCallback(
+    async (newKtp: PlayerKtp): Promise<{ ok: boolean; error?: string }> => {
+      if (!authUser) {
+        return { ok: false, error: 'Silakan login terlebih dahulu.' };
+      }
+
+      const available = await isUsernameAvailable(newKtp.username).catch(() => null);
+      if (available === null) {
+        return { ok: false, error: 'Gagal memeriksa username. Periksa koneksi internetmu.' };
+      }
+      if (!available) {
+        return { ok: false, error: 'Username sudah dipakai, coba yang lain' };
+      }
+
+      const legacy = pendingLegacyRef.current;
+      try {
+        const result = await createCloudProfileWithUsername({
+          user: authUser,
+          ktp: newKtp,
+          initialProgress: legacy?.progress,
+          initialHouse: legacy?.house,
+        });
+
+        if (!result.ok) {
+          if (result.reason === 'username_taken') {
+            return { ok: false, error: 'Username sudah dipakai, coba yang lain' };
+          }
+          if (result.reason === 'invalid_username') {
+            return {
+              ok: false,
+              error: 'Username harus 3–20 karakter (hanya huruf, angka, atau underscore).',
+            };
+          }
+          const existing = await loadCloudProfile(authUser.uid);
+          if (existing) {
+            setKtp(existing.ktp);
+            setProgress(existing.progress);
+            setHouse(existing.house);
+            markLegacyDataMigrated(authUser.uid);
+            pendingLegacyRef.current = null;
+            return { ok: true };
+          }
+          return { ok: false, error: 'Akun sudah memiliki KTP.' };
+        }
+
+        markLegacyDataMigrated(authUser.uid);
+        pendingLegacyRef.current = null;
+
+        saveKtp(result.state.ktp);
+        savePassportProgress(result.state.progress);
+        if (result.state.house) saveHouse(result.state.house);
+        setKtp(result.state.ktp);
+        setProgress(result.state.progress);
+        setHouse(result.state.house);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menyimpan KTP ke server. Coba lagi.' };
+      }
+    },
+    [authUser],
+  );
 
   const handleStartHunting = useCallback((createdKtp: PlayerKtp) => {
     setIsOnboardingOpen(false);
@@ -142,6 +366,15 @@ export default function App() {
     if (homeCountry) {
       setSelectedCountry(homeCountry);
       setIsCountryPanelOpen(false);
+    }
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      setIsProfileOpen(false);
+      await signOut(auth);
+    } catch {
+      setNotice('Gagal keluar dari akun. Coba lagi.');
     }
   }, []);
 
@@ -207,10 +440,15 @@ export default function App() {
       const stamped = stampCountryInProgress(progress, country.code);
       if (stamped.rewarded) {
         setProgress(stamped.next);
+        if (authUser && ktp) {
+          void syncStampToCloud(authUser.uid, stamped.next, country.code).catch(() => {
+            setNotice('Gagal menyimpan cap paspor ke cloud.');
+          });
+        }
       }
       return { rewarded: stamped.rewarded, leveledUp: stamped.leveledUp };
     },
-    [isCountryPanelOpen, selectedCountry?.code, progress],
+    [isCountryPanelOpen, selectedCountry?.code, progress, authUser, ktp],
   );
 
   const handleRequestSuggestions = useCallback(async () => {
@@ -324,8 +562,13 @@ export default function App() {
       setSuggestions([]);
       clearBuildingPopup();
       setNotice(`Rumah pertamamu berdiri: Pondok Atap Daun (${sug.categoryLabel})!`);
+      if (authUser) {
+        void syncHouseToCloud(authUser.uid, newHouse).catch(() => {
+          setNotice('Gagal menyimpan rumah ke cloud.');
+        });
+      }
     },
-    [ktp, house, citizenshipCountry, selectedCountry, clearBuildingPopup],
+    [ktp, house, citizenshipCountry, selectedCountry, clearBuildingPopup, authUser],
   );
 
   const handleBuildingTap = useCallback(
@@ -390,8 +633,13 @@ export default function App() {
       setSuggestions([]);
       clearBuildingPopup();
       setNotice('Rumah pertamamu berdiri: Level 1 Pondok Atap Daun!');
+      if (authUser) {
+        void syncHouseToCloud(authUser.uid, newHouse).catch(() => {
+          setNotice('Gagal menyimpan rumah ke cloud.');
+        });
+      }
     },
-    [ktp, house, citizenshipCountry, selectedCountry, clearBuildingPopup],
+    [ktp, house, citizenshipCountry, selectedCountry, clearBuildingPopup, authUser],
   );
 
   const handleStartUpgrade = useCallback(() => {
@@ -414,7 +662,14 @@ export default function App() {
     setProgress(updatedProgress);
     saveHouse(updatedHouse);
     setHouse(updatedHouse);
-  }, [house, progress]);
+    if (authUser && ktp) {
+      void syncHouseToCloud(authUser.uid, updatedHouse, { gold: updatedProgress.gold }).catch(
+        () => {
+          setNotice('Gagal menyinkronkan upgrade rumah ke cloud.');
+        },
+      );
+    }
+  }, [house, progress, authUser, ktp]);
 
   const handleInstantFinish = useCallback(() => {
     if (!house || house.pendingLevel === null || house.buildEndsAt === null) return;
@@ -434,7 +689,14 @@ export default function App() {
     saveHouse(finishedHouse);
     setHouse(finishedHouse);
     setNotice(`Selesai! Rumahmu sekarang Level ${finishedHouse.level}.`);
-  }, [house, progress]);
+    if (authUser && ktp) {
+      void syncHouseToCloud(authUser.uid, finishedHouse, {
+        diamond: updatedProgress.diamond,
+      }).catch(() => {
+        setNotice('Gagal menyinkronkan rumah ke cloud.');
+      });
+    }
+  }, [house, progress, authUser, ktp]);
 
   const handleFlyToHouse = useCallback(() => {
     if (!house) return;
@@ -502,6 +764,26 @@ export default function App() {
       flyTrigger: suggestionFlyTrigger,
     };
   }, [activeSuggestion, suggestionFlyTrigger]);
+
+  // Auth loading gate
+  if (!authReady || profileLoading) {
+    return (
+      <main className="min-h-dvh w-full flex flex-col items-center justify-center gap-3 bg-gradient-to-br from-sky-100 via-[#eef8fc] to-teal-100 p-6">
+        <div className="w-16 h-16 rounded-2xl bg-white shadow-[0_8px_24px_rgba(14,165,233,0.18)] border border-sky-100 flex items-center justify-center">
+          <img src="/favicon.png" alt="Terranoova" className="w-12 h-12 object-contain" />
+        </div>
+        <div className="inline-flex items-center gap-2 text-[13px] font-bold text-teal-800">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          Memuat akun Terranoova…
+        </div>
+      </main>
+    );
+  }
+
+  // Unauthenticated users must sign in first
+  if (!authUser) {
+    return <AuthScreen />;
+  }
 
   return (
     <main className="relative w-full h-dvh overflow-hidden bg-[#dceef8]">
@@ -634,6 +916,7 @@ export default function App() {
         onClose={() => setIsProfileOpen(false)}
         onSelectCountry={handleSelectCountry}
         onOpenWorldSheet={handleOpenWorldSheet}
+        onLogout={handleLogout}
       />
 
       {/* Lightweight Chat Preview Drawer */}
@@ -643,9 +926,12 @@ export default function App() {
         onClose={() => setIsChatOpen(false)}
       />
 
-      {/* First-time KTP Onboarding Modal (only shown when player has no KTP yet) */}
+      {/* First-time KTP Onboarding Modal (shown after login if account has no KTP yet) */}
       <KtpOnboardingModal
         isOpen={isOnboardingOpen}
+        initialCountryCode={onboardingDefaults.countryCode}
+        initialAvatarId={onboardingDefaults.avatarId}
+        initialError={onboardingDefaults.error}
         onCreateKtp={handleCreateKtp}
         onStartHunting={handleStartHunting}
       />

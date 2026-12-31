@@ -1,0 +1,154 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Terranoova player account profile, KTP identity, currency, passport stamps, and first house state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Owner email address (PII, strictly owner-only read)."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[A-Za-z0-9_]{3,20}$",
+          "description": "Globally unique display username, immutable after KTP issuance."
+        },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_]{3,20}$",
+          "description": "Lowercase canonical form of username matching the usernames collection document ID."
+        },
+        "citizenshipCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 3,
+          "pattern": "^[A-Z]{2,3}$",
+          "description": "ISO country code of citizenship."
+        },
+        "citizenshipName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name of the citizenship country."
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Selected avatar identifier."
+        },
+        "ktpNumber": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 20,
+          "pattern": "^[A-Z]{2,3}-[0-9]{6}$",
+          "description": "Issued Terranoova KTP card number."
+        },
+        "citizenSince": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40,
+          "description": "ISO timestamp string when KTP was issued."
+        },
+        "gold": {
+          "type": "integer",
+          "description": "Player Gold balance (>= 0)."
+        },
+        "diamond": {
+          "type": "integer",
+          "description": "Player Diamond balance (>= 0)."
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Player experience points (>= 0)."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Player level derived from XP (>= 1)."
+        },
+        "stamps": {
+          "type": "object",
+          "description": "Map of ISO-2 uppercase country code to ISO date string of passport stamp (max 200 entries)."
+        },
+        "firstHouse": {
+          "type": "object",
+          "description": "Player's claimed first house state (or null before claiming)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "username",
+        "usernameLower",
+        "citizenshipCode",
+        "citizenshipName",
+        "avatarId",
+        "ktpNumber",
+        "citizenSince",
+        "gold",
+        "diamond",
+        "xp",
+        "level",
+        "stamps",
+        "firstHouse",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Global uniqueness registry mapping lowercase username to owner UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who owns this username."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the username was claimed."
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private player document keyed by Firebase Auth UID."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Global username reservation table keyed by lowercase username."
+    }
+  }
+}

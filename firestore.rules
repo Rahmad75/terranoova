@@ -1,0 +1,244 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Helpers ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(u) {
+      return u is string && u.size() >= 3 && u.size() <= 20 && u.matches('^[A-Za-z0-9_]{3,20}$');
+    }
+
+    function isValidUsernameLower(u) {
+      return u is string && u.size() >= 3 && u.size() <= 20 && u.matches('^[a-z0-9_]{3,20}$');
+    }
+
+    function isValidHousePoint(pt) {
+      return pt is map
+        && pt.keys().hasAll(['lng', 'lat'])
+        && pt.keys().hasOnly(['lng', 'lat'])
+        && pt.lng is number && pt.lng >= -180 && pt.lng <= 180
+        && pt.lat is number && pt.lat >= -90 && pt.lat <= 90;
+    }
+
+    function isValidFirstHouse(h) {
+      return h == null || (
+        h is map
+        && h.keys().hasAll([
+          'countryCode',
+          'countryName',
+          'cityName',
+          'lng',
+          'lat',
+          'footprintRingPoints',
+          'baseAreaM2',
+          'isRare',
+          'level',
+          'pendingLevel',
+          'buildStartedAt',
+          'buildEndsAt',
+          'claimedAtIso'
+        ])
+        && h.keys().hasOnly([
+          'countryCode',
+          'countryName',
+          'cityName',
+          'lng',
+          'lat',
+          'footprintRingPoints',
+          'baseAreaM2',
+          'isRare',
+          'tier',
+          'tierLabel',
+          'incomeBonusPct',
+          'category',
+          'categoryLabel',
+          'categoryBonusLabel',
+          'categoryIncomeBonusPct',
+          'upgradeDiscountPct',
+          'distanceFromCenterM',
+          'percentile',
+          'rank',
+          'comparedCount',
+          'level',
+          'pendingLevel',
+          'buildStartedAt',
+          'buildEndsAt',
+          'claimedAtIso'
+        ])
+        && h.countryCode is string && h.countryCode.size() >= 2 && h.countryCode.size() <= 3 && h.countryCode.matches('^[A-Z]{2,3}$')
+        && h.countryName is string && h.countryName.size() >= 1 && h.countryName.size() <= 100
+        && h.cityName is string && h.cityName.size() >= 1 && h.cityName.size() <= 100
+        && h.lng is number && h.lng >= -180 && h.lng <= 180
+        && h.lat is number && h.lat >= -90 && h.lat <= 90
+        && h.footprintRingPoints is list && h.footprintRingPoints.size() >= 3 && h.footprintRingPoints.size() <= 500
+        && isValidHousePoint(h.footprintRingPoints[0])
+        && h.baseAreaM2 is number && h.baseAreaM2 > 0 && h.baseAreaM2 <= 1000000
+        && h.isRare is bool
+        && (!('tier' in h) || (h.tier is string && h.tier.size() <= 32))
+        && (!('tierLabel' in h) || (h.tierLabel is string && h.tierLabel.size() <= 40))
+        && (!('incomeBonusPct' in h) || (h.incomeBonusPct is number && h.incomeBonusPct >= 0 && h.incomeBonusPct <= 200))
+        && (!('category' in h) || (h.category is string && h.category.size() <= 32))
+        && (!('categoryLabel' in h) || (h.categoryLabel is string && h.categoryLabel.size() <= 60))
+        && (!('categoryBonusLabel' in h) || (h.categoryBonusLabel is string && h.categoryBonusLabel.size() <= 60))
+        && (!('categoryIncomeBonusPct' in h) || (h.categoryIncomeBonusPct is number && h.categoryIncomeBonusPct >= 0 && h.categoryIncomeBonusPct <= 200))
+        && (!('upgradeDiscountPct' in h) || (h.upgradeDiscountPct is number && h.upgradeDiscountPct >= 0 && h.upgradeDiscountPct <= 90))
+        && (!('distanceFromCenterM' in h) || (h.distanceFromCenterM is number && h.distanceFromCenterM >= 0 && h.distanceFromCenterM <= 1000000))
+        && (!('percentile' in h) || (h.percentile is number && h.percentile >= 0 && h.percentile <= 100))
+        && (!('rank' in h) || (h.rank is number && h.rank >= 0 && h.rank <= 1000000))
+        && (!('comparedCount' in h) || (h.comparedCount is number && h.comparedCount >= 0 && h.comparedCount <= 1000000))
+        && h.level is int && h.level >= 1 && h.level <= 10
+        && (h.pendingLevel == null || (h.pendingLevel is int && h.pendingLevel >= 1 && h.pendingLevel <= 10))
+        && (h.buildStartedAt == null || (h.buildStartedAt is number && h.buildStartedAt >= 0))
+        && (h.buildEndsAt == null || (h.buildEndsAt is number && h.buildEndsAt >= 0))
+        && h.claimedAtIso is string && h.claimedAtIso.size() >= 1 && h.claimedAtIso.size() <= 40
+      );
+    }
+
+    function isValidUserData(data) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'username',
+          'usernameLower',
+          'citizenshipCode',
+          'citizenshipName',
+          'avatarId',
+          'ktpNumber',
+          'citizenSince',
+          'gold',
+          'diamond',
+          'xp',
+          'level',
+          'stamps',
+          'firstHouse',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'username',
+          'usernameLower',
+          'citizenshipCode',
+          'citizenshipName',
+          'avatarId',
+          'ktpNumber',
+          'citizenSince',
+          'gold',
+          'diamond',
+          'xp',
+          'level',
+          'stamps',
+          'firstHouse',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() <= 254
+        && isValidUsername(data.username)
+        && isValidUsernameLower(data.usernameLower)
+        && data.usernameLower == data.username.lower()
+        && data.citizenshipCode is string && data.citizenshipCode.size() >= 2 && data.citizenshipCode.size() <= 3 && data.citizenshipCode.matches('^[A-Z]{2,3}$')
+        && data.citizenshipName is string && data.citizenshipName.size() >= 1 && data.citizenshipName.size() <= 100
+        && data.avatarId is string && data.avatarId.size() >= 1 && data.avatarId.size() <= 32 && data.avatarId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ktpNumber is string && data.ktpNumber.size() >= 5 && data.ktpNumber.size() <= 20 && data.ktpNumber.matches('^[A-Z]{2,3}-[0-9]{6}$')
+        && data.citizenSince is string && data.citizenSince.size() >= 1 && data.citizenSince.size() <= 40
+        && data.gold is int && data.gold >= 0 && data.gold <= 1000000000
+        && data.diamond is int && data.diamond >= 0 && data.diamond <= 1000000000
+        && data.xp is int && data.xp >= 0 && data.xp <= 1000000000
+        && data.level is int && data.level >= 1 && data.level <= 10000
+        && data.stamps is map && data.stamps.size() <= 200
+        && isValidFirstHouse(data.firstHouse)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Users Collection (PII Owner-Only) ----
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserData(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower))
+        && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == uid;
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserData(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().username == existing().username
+        && incoming().usernameLower == existing().usernameLower
+        && incoming().citizenshipCode == existing().citizenshipCode
+        && incoming().citizenshipName == existing().citizenshipName
+        && incoming().ktpNumber == existing().ktpNumber
+        && incoming().citizenSince == existing().citizenSince
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Stamp passport & update progress
+          incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'xp', 'level', 'stamps', 'updatedAt'])
+          // Action: Spend currency
+          || incoming().diff(existing()).affectedKeys().hasOnly(['gold', 'diamond', 'updatedAt'])
+          // Action: Claim or upgrade house
+          || incoming().diff(existing()).affectedKeys().hasOnly(['firstHouse', 'gold', 'diamond', 'updatedAt'])
+          // Action: Change avatar
+          || incoming().diff(existing()).affectedKeys().hasOnly(['avatarId', 'updatedAt'])
+        );
+
+      allow delete: if false;
+    }
+
+    // ---- Global Username Uniqueness Registry ----
+    match /usernames/{usernameLower} {
+      // Any authenticated player can check if a specific username is already taken
+      allow get: if isSignedIn() && isValidUsernameLower(usernameLower);
+      allow list: if false;
+
+      // Only create atomically alongside the owner's /users/{uid} profile
+      allow create: if isSignedIn()
+        && isValidUsernameLower(usernameLower)
+        && isValidUsernameClaim(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.usernameLower == usernameLower;
+
+      // Usernames are permanent and cannot be changed or deleted
+      allow update, delete: if false;
+    }
+  }
+}
