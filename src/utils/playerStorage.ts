@@ -17,8 +17,76 @@ export interface HouseTierInfo {
   incomeBonusPct: number;
 }
 
-export const MAX_CLAIMABLE_AREA_M2 = 100;
+export const MIN_COMPARED_BUILDINGS = 20;
+export const MAX_ABSOLUTE_AREA_M2 = 250;
 
+export interface BuildingClaimEvaluation {
+  claimable: boolean;
+  reason: 'ok' | 'too_big_absolute' | 'too_few_buildings' | 'too_big_relative';
+  message: string | null;
+  percentile: number;
+  tier: HouseTierInfo | null;
+}
+
+export function evaluateBuildingClaim(
+  areaM2: number,
+  rank: number,
+  totalCount: number,
+): BuildingClaimEvaluation {
+  const safeTotal = Math.max(1, totalCount);
+  const safeRank = Math.max(1, Math.min(safeTotal, rank));
+  const percentile = Math.max(1, Math.min(100, Math.round((safeRank / safeTotal) * 100)));
+
+  if (areaM2 > MAX_ABSOLUTE_AREA_M2) {
+    return {
+      claimable: false,
+      reason: 'too_big_absolute',
+      message: 'Terlalu besar untuk rumah pertama',
+      percentile,
+      tier: null,
+    };
+  }
+
+  if (totalCount < MIN_COMPARED_BUILDINGS) {
+    return {
+      claimable: false,
+      reason: 'too_few_buildings',
+      message: 'Zoom masuk lagi, bangunan di area ini terlalu sedikit untuk dibandingkan',
+      percentile,
+      tier: null,
+    };
+  }
+
+  if (percentile <= 10) {
+    return {
+      claimable: true,
+      reason: 'ok',
+      message: null,
+      percentile,
+      tier: { id: 'sangat_langka', label: 'Sangat Langka', incomeBonusPct: 20 },
+    };
+  }
+
+  if (percentile <= 25) {
+    return {
+      claimable: true,
+      reason: 'ok',
+      message: null,
+      percentile,
+      tier: { id: 'kecil', label: 'Kecil', incomeBonusPct: 10 },
+    };
+  }
+
+  return {
+    claimable: false,
+    reason: 'too_big_relative',
+    message: 'Masih terlalu besar dibanding bangunan sekitar sini, cari yang lebih kecil',
+    percentile,
+    tier: null,
+  };
+}
+
+/** Fallback helper preserved ONLY for reading legacy saved houses that had no stored tier. */
 export function getHouseTier(areaM2: number): HouseTierInfo {
   if (areaM2 < 30) {
     return { id: 'sangat_langka', label: 'Sangat Langka', incomeBonusPct: 20 };
@@ -42,6 +110,9 @@ export interface PlayerHouse {
   tier?: HouseTierId;
   tierLabel?: string;
   incomeBonusPct?: number;
+  percentile?: number;
+  rank?: number;
+  comparedCount?: number;
   level: number; // 1..10
   pendingLevel: number | null;
   buildStartedAt: number | null; // epoch ms
@@ -145,6 +216,9 @@ export function loadHouse(): PlayerHouse | null {
       tier: parsed.tier ?? derivedTier.id,
       tierLabel: typeof parsed.tierLabel === 'string' ? parsed.tierLabel : derivedTier.label,
       incomeBonusPct: typeof parsed.incomeBonusPct === 'number' ? parsed.incomeBonusPct : derivedTier.incomeBonusPct,
+      percentile: typeof parsed.percentile === 'number' ? parsed.percentile : undefined,
+      rank: typeof parsed.rank === 'number' ? parsed.rank : undefined,
+      comparedCount: typeof parsed.comparedCount === 'number' ? parsed.comparedCount : undefined,
       level: Math.max(1, Math.min(10, Math.floor(parsed.level))),
       pendingLevel: typeof parsed.pendingLevel === 'number' ? parsed.pendingLevel : null,
       buildStartedAt: typeof parsed.buildStartedAt === 'number' ? parsed.buildStartedAt : null,

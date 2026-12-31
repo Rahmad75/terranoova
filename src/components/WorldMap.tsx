@@ -606,6 +606,42 @@ export function WorldMap({
       const parsed = computeBuildingAreaM2(buildingFeat.geometry);
       if (!parsed) return;
 
+      // Deduplicate all visible buildings on screen and rank the tapped building by footprint area
+      const dedupKey = (centroid: [number, number], areaM2: number) =>
+        `${centroid[0].toFixed(5)},${centroid[1].toFixed(5)},${Math.round(areaM2)}`;
+
+      const tappedKey = dedupKey(parsed.centroid, parsed.areaM2);
+      const uniqueBuildings = new Map<string, number>();
+      uniqueBuildings.set(tappedKey, parsed.areaM2);
+
+      try {
+        const allVisible = map.queryRenderedFeatures();
+        for (let i = 0; i < allVisible.length; i++) {
+          const f = allVisible[i];
+          if (
+            f.sourceLayer !== 'building' ||
+            !f.geometry ||
+            (f.geometry.type !== 'Polygon' && f.geometry.type !== 'MultiPolygon')
+          ) {
+            continue;
+          }
+          const b = computeBuildingAreaM2(f.geometry);
+          if (!b) continue;
+          const k = dedupKey(b.centroid, b.areaM2);
+          if (!uniqueBuildings.has(k)) {
+            uniqueBuildings.set(k, b.areaM2);
+          }
+        }
+      } catch {
+        // fallback to single building
+      }
+
+      const sortedAreas = Array.from(uniqueBuildings.values()).sort((a, b) => a - b);
+      const totalCount = sortedAreas.length;
+      let rank = sortedAreas.findIndex((a) => a >= parsed.areaM2 - 0.05) + 1;
+      if (rank < 1) rank = 1;
+      const percentile = Math.max(1, Math.min(100, Math.round((rank / totalCount) * 100)));
+
       // Best-effort local city/town name from already-rendered place labels (zero API fetch!)
       let cityName = selectedCountryRef.current?.capital ?? '';
       try {
@@ -633,6 +669,9 @@ export function WorldMap({
         footprintRing: parsed.outerRing,
         centroid: parsed.centroid,
         cityName,
+        rank,
+        totalCount,
+        percentile,
       });
     });
 

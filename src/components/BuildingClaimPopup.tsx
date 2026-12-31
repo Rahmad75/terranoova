@@ -1,5 +1,8 @@
-import { Home, Lock, Sparkles, X } from 'lucide-react';
-import { getHouseTier, MAX_CLAIMABLE_AREA_M2 } from '../utils/playerStorage';
+import { Home, Lock, Sparkles, X, ZoomIn } from 'lucide-react';
+import {
+  evaluateBuildingClaim,
+  MIN_COMPARED_BUILDINGS,
+} from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
 
 export interface TappedBuildingInfo {
@@ -7,6 +10,9 @@ export interface TappedBuildingInfo {
   footprintRing: [number, number][];
   centroid: [number, number];
   cityName: string;
+  rank: number;
+  totalCount: number;
+  percentile: number;
 }
 
 interface BuildingClaimPopupProps {
@@ -24,9 +30,10 @@ export function BuildingClaimPopup({
 }: BuildingClaimPopupProps) {
   if (!building && !wrongCountryName) return null;
 
-  const areaM2 = building?.areaM2 ?? 0;
-  const isTooLarge = areaM2 > MAX_CLAIMABLE_AREA_M2;
-  const tier = building && !isTooLarge ? getHouseTier(areaM2) : null;
+  const evaluation = building
+    ? evaluateBuildingClaim(building.areaM2, building.rank, building.totalCount)
+    : null;
+  const tier = evaluation?.tier ?? null;
 
   return (
     <div
@@ -59,7 +66,7 @@ export function BuildingClaimPopup({
               <X className="w-4 h-4" />
             </button>
           </div>
-        ) : building ? (
+        ) : building && evaluation ? (
           <div className="space-y-3">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -72,9 +79,7 @@ export function BuildingClaimPopup({
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-black shadow-sm ${
                         tier.id === 'sangat_langka'
                           ? 'bg-gradient-to-r from-amber-400 to-yellow-400 text-amber-950'
-                          : tier.id === 'kecil'
-                            ? 'bg-sky-100 text-sky-800 border border-sky-200'
-                            : 'bg-slate-100 text-slate-700 border border-slate-200'
+                          : 'bg-sky-100 text-sky-800 border border-sky-200'
                       }`}
                     >
                       {tier.id === 'sangat_langka' && <Sparkles className="w-3 h-3" />}
@@ -82,13 +87,21 @@ export function BuildingClaimPopup({
                     </span>
                   )}
                 </div>
+
+                {building.totalCount >= MIN_COMPARED_BUILDINGS && (
+                  <p className="text-[11.5px] font-semibold text-slate-600 mt-1 tabular-nums">
+                    Termasuk {evaluation.percentile}% terkecil di area ini ({building.rank} dari {building.totalCount} bangunan)
+                  </p>
+                )}
+
                 {tier && (
-                  <p className="text-[11.5px] font-bold text-emerald-700 mt-1 tabular-nums">
+                  <p className="text-[11.5px] font-bold text-emerald-700 mt-0.5 tabular-nums">
                     Bonus pendapatan rumah: +{tier.incomeBonusPct}%
                   </p>
                 )}
+
                 {building.cityName && (
-                  <p className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
+                  <p className="text-[11px] font-medium text-slate-400 mt-0.5 truncate">
                     {building.cityName}
                   </p>
                 )}
@@ -104,14 +117,23 @@ export function BuildingClaimPopup({
               </button>
             </div>
 
-            {isTooLarge ? (
+            {!evaluation.claimable ? (
               <div className="space-y-2">
-                <div className="rounded-xl bg-rose-50 border border-rose-100 px-3 py-2">
-                  <p className="text-[12px] font-bold text-rose-800">
-                    Masih terlalu besar, cari yang lebih kecil
-                  </p>
-                  <p className="text-[11px] font-medium text-rose-600/90 mt-0.5">
-                    Coba pinggiran kota atau perkampungan
+                <div
+                  className={`rounded-xl px-3 py-2 border ${
+                    evaluation.reason === 'too_few_buildings'
+                      ? 'bg-amber-50 border-amber-200'
+                      : 'bg-rose-50 border-rose-100'
+                  }`}
+                >
+                  <p
+                    className={`text-[12px] font-bold leading-snug ${
+                      evaluation.reason === 'too_few_buildings'
+                        ? 'text-amber-900'
+                        : 'text-rose-800'
+                    }`}
+                  >
+                    {evaluation.message}
                   </p>
                 </div>
                 <button
@@ -119,8 +141,12 @@ export function BuildingClaimPopup({
                   disabled
                   className="w-full h-10 rounded-xl bg-slate-200 text-slate-500 text-[12.5px] font-bold flex items-center justify-center gap-1.5 cursor-not-allowed"
                 >
-                  <Lock className="w-3.5 h-3.5" />
-                  Klaim Terkunci (maks. 100 m²)
+                  {evaluation.reason === 'too_few_buildings' ? (
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5" />
+                  )}
+                  Klaim Terkunci
                 </button>
               </div>
             ) : (

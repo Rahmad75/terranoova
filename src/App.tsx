@@ -30,10 +30,9 @@ import {
   type PassportProgress,
 } from './utils/passportStorage';
 import {
-  getHouseTier,
+  evaluateBuildingClaim,
   loadHouse,
   loadKtp,
-  MAX_CLAIMABLE_AREA_M2,
   reconcileHouseTimer,
   saveHouse,
   saveKtp,
@@ -218,9 +217,10 @@ export default function App() {
 
   const handleClaimHouse = useCallback(
     (info: TappedBuildingInfo) => {
-      if (!ktp || house || info.areaM2 > MAX_CLAIMABLE_AREA_M2) return;
+      if (!ktp || house) return;
+      const evaluation = evaluateBuildingClaim(info.areaM2, info.rank, info.totalCount);
+      if (!evaluation.claimable || !evaluation.tier) return;
       const homeCountry = citizenshipCountry ?? selectedCountry;
-      const tierInfo = getHouseTier(info.areaM2);
       const newHouse: PlayerHouse = {
         countryCode: ktp.countryCode,
         countryName: homeCountry?.name ?? ktp.countryCode,
@@ -229,10 +229,13 @@ export default function App() {
         lat: info.centroid[1],
         footprintRing: info.footprintRing,
         baseAreaM2: info.areaM2,
-        isRare: tierInfo.id === 'sangat_langka',
-        tier: tierInfo.id,
-        tierLabel: tierInfo.label,
-        incomeBonusPct: tierInfo.incomeBonusPct,
+        isRare: evaluation.tier.id === 'sangat_langka',
+        tier: evaluation.tier.id,
+        tierLabel: evaluation.tier.label,
+        incomeBonusPct: evaluation.tier.incomeBonusPct,
+        percentile: evaluation.percentile,
+        rank: info.rank,
+        comparedCount: info.totalCount,
         level: 1,
         pendingLevel: null,
         buildStartedAt: null,
