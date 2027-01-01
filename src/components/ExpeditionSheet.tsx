@@ -5,6 +5,7 @@ import {
   Home,
   IdCard,
   Loader2,
+  Lock,
   MapPin,
   Navigation,
   NavigationOff,
@@ -15,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  EXPEDITION_CANCEL_PENALTY_RATE,
   EXPEDITION_VEHICLE_LIST,
   EXPEDITION_VEHICLES,
   formatDurationShort,
@@ -33,6 +33,10 @@ import {
   type ExpeditionOrder,
   type ExpeditionVehicleId,
 } from '../data/expedition';
+import {
+  formatActivityLockReason,
+  type ActiveActivityInfo,
+} from '../data/activeActivity';
 import { formatWalletAmount } from '../data/jobs';
 import type { PlayerHouse, PlayerKtp } from '../utils/playerStorage';
 
@@ -46,6 +50,7 @@ interface ExpeditionSheetProps {
   ownedVehicle: ExpeditionVehicleId | null;
   totalOrders: number;
   activeTrip: ActiveExpedition | null;
+  blockingActivity?: ActiveActivityInfo | null;
   isFollowingTruck: boolean;
   onClose: () => void;
   onRequestKtp: () => void;
@@ -97,6 +102,7 @@ export function ExpeditionSheet({
   ownedVehicle,
   totalOrders,
   activeTrip,
+  blockingActivity = null,
   isFollowingTruck,
   onClose,
   onRequestKtp,
@@ -198,9 +204,6 @@ export function ExpeditionSheet({
   if (!isOpen) return null;
 
   const tripPos = activeTrip ? getExpeditionProgressState(activeTrip, nowMs) : null;
-  const cancelPenalty = activeTrip
-    ? Math.max(0, Math.round(activeTrip.payment * EXPEDITION_CANCEL_PENALTY_RATE))
-    : 0;
   const currentVehicleDef = ownedVehicle ? EXPEDITION_VEHICLES[ownedVehicle] : null;
 
   const handleBuy = async (vehicleId: ExpeditionVehicleId) => {
@@ -491,12 +494,12 @@ export function ExpeditionSheet({
                       onClick={() => setConfirmCancel(true)}
                       className="w-full h-9 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11.5px] font-bold cursor-pointer"
                     >
-                      Batalkan Order (denda 10%: {formatWalletAmount(cancelPenalty, effectiveCurrency)})
+                      Batalkan Order
                     </button>
                   ) : (
                     <div className="rounded-xl bg-rose-50 border border-rose-300 p-2.5 flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-rose-800 leading-tight">
-                        Yakin batal? Denda {formatWalletAmount(cancelPenalty, effectiveCurrency)}.
+                        Yakin batal? Order hangus, tidak dapat bayaran, dan truk kembali ke garasi.
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
@@ -575,10 +578,27 @@ export function ExpeditionSheet({
                 </span>
               </div>
 
+              {blockingActivity && (
+                <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="text-[11.5px] font-bold leading-snug">
+                    Order tidak bisa diambil dulu.{' '}
+                    {formatActivityLockReason({
+                      ...blockingActivity,
+                      remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
+                      isFinished:
+                        blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
+                    })}
+                  </p>
+                </div>
+              )}
+
               {orders.map((order, orderIdx) => {
                 const alreadyTaken = takenOrderIds.includes(order.orderId);
                 const isTakingThis = takingOrderId === order.orderId;
-                const isDisabled = Boolean(activeTrip) || alreadyTaken || takingOrderId !== null;
+                const isBlockedByOther = Boolean(blockingActivity);
+                const isDisabled =
+                  Boolean(activeTrip) || isBlockedByOther || alreadyTaken || takingOrderId !== null;
                 const isLoss = order.net < 0;
 
                 return (
@@ -631,6 +651,11 @@ export function ExpeditionSheet({
                           </>
                         ) : alreadyTaken ? (
                           'Diambil'
+                        ) : isBlockedByOther ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            Terkunci
+                          </>
                         ) : (
                           'Ambil'
                         )}

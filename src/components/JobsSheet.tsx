@@ -16,6 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
+import {
+  formatActivityLockReason,
+  type ActiveActivityInfo,
+} from '../data/activeActivity';
 import { getEducationBonusPct, type EducationLevel } from '../data/education';
 import {
   formatShiftCountdown,
@@ -46,9 +50,11 @@ interface JobsSheetProps {
   onClose: () => void;
   onStartShift: (offer: CalculatedJobOffer) => Promise<void>;
   onClaimShift: (shiftId: string) => Promise<void>;
+  onCancelShift?: () => Promise<void>;
   onRequestKtp: () => void;
   onOpenExpedition?: () => void;
   hasActiveExpedition?: boolean;
+  blockingActivity?: ActiveActivityInfo | null;
 }
 
 export function JobsSheet({
@@ -64,13 +70,17 @@ export function JobsSheet({
   onClose,
   onStartShift,
   onClaimShift,
+  onCancelShift,
   onRequestKtp,
   onOpenExpedition,
   hasActiveExpedition = false,
+  blockingActivity = null,
 }: JobsSheetProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [startingJobId, setStartingJobId] = useState<JobId | null>(null);
   const [isClaiming, setIsClaiming] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const claimingRef = useRef(false);
 
   useEffect(() => {
@@ -83,13 +93,17 @@ export function JobsSheet({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (!isOpen || !activeShift) return;
+    if (!isOpen) {
+      setConfirmCancel(false);
+      return;
+    }
+    if (!activeShift && !blockingActivity) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 500);
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, [isOpen, activeShift?.shiftId, activeShift?.endsAt]);
+  }, [isOpen, activeShift?.shiftId, activeShift?.endsAt, blockingActivity?.kind, blockingActivity?.endsAt]);
 
   const citizenCountry = useMemo(() => {
     if (!ktp) return null;
@@ -135,7 +149,7 @@ export function JobsSheet({
   const shiftFinished = Boolean(activeShift && nowMs >= activeShift.endsAt);
 
   const handleStart = async (offer: CalculatedJobOffer) => {
-    if (!ktp || activeShift || startingJobId) return;
+    if (!ktp || activeShift || blockingActivity || startingJobId) return;
     setStartingJobId(offer.job.id);
     try {
       await onStartShift(offer);
@@ -143,6 +157,26 @@ export function JobsSheet({
       setStartingJobId(null);
     }
   };
+
+  const handleCancelShift = async () => {
+    if (!activeShift || !onCancelShift || isCancelling) return;
+    setIsCancelling(true);
+    try {
+      await onCancelShift();
+      setConfirmCancel(false);
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
+  const liveBlockingReason =
+    blockingActivity && !activeShift
+      ? formatActivityLockReason({
+          ...blockingActivity,
+          remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
+          isFinished: blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
+        })
+      : null;
 
   const handleClaim = async () => {
     if (!activeShift || !shiftFinished || claimingRef.current || isClaiming) return;
@@ -286,6 +320,14 @@ export function JobsSheet({
                   <ChevronRight className="w-4.5 h-4.5 text-orange-600 shrink-0" />
                 </button>
               )}
+              {liveBlockingReason && (
+                <div className="mt-2.5 rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="text-[11.5px] font-bold leading-snug">
+                    Shift Kerja terkunci. {liveBlockingReason}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Active Shift Card */}
@@ -370,6 +412,43 @@ export function JobsSheet({
                       </>
                     )}
                   </button>
+
+                  {onCancelShift && !shiftFinished && (
+                    <div className="mt-2">
+                      {!confirmCancel ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancel(true)}
+                          className="w-full h-9 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11.5px] font-bold cursor-pointer"
+                        >
+                          Batalkan Shift
+                        </button>
+                      ) : (
+                        <div className="rounded-xl bg-rose-50 border border-rose-300 p-2.5 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-rose-800 leading-tight">
+                            Yakin batal? Tidak dapat gaji, XP, dan energi yang terpakai tidak kembali.
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCancel(false)}
+                              className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              Tidak
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isCancelling}
+                              onClick={handleCancelShift}
+                              className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              {isCancelling ? '…' : 'Batalkan'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -392,7 +471,9 @@ export function JobsSheet({
               {sortedOffers.map((offer, offerIdx) => {
                 const isStartingThis = startingJobId === offer.job.id;
                 const isLocked = offer.isLocked;
-                const isDisabled = isLocked || Boolean(activeShift) || startingJobId !== null;
+                const isBlockedByOther = Boolean(liveBlockingReason) && !activeShift;
+                const isDisabled =
+                  isLocked || Boolean(activeShift) || isBlockedByOther || startingJobId !== null;
                 const isActiveThis = activeShift?.jobId === offer.job.id;
 
                 return (
@@ -567,7 +648,7 @@ export function JobsSheet({
                         onClick={() => handleStart(offer)}
                         disabled={isDisabled}
                         className={`h-10 px-3.5 rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all ${
-                          isLocked
+                          isLocked || isBlockedByOther
                             ? 'bg-slate-200/90 text-slate-500 cursor-not-allowed'
                             : isActiveThis
                               ? 'bg-amber-100 text-amber-800 border border-amber-300 cursor-not-allowed'
@@ -576,7 +657,7 @@ export function JobsSheet({
                                 : 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm cursor-pointer active:scale-[0.98]'
                         }`}
                       >
-                        {isLocked ? (
+                        {isLocked || isBlockedByOther ? (
                           <>
                             <Lock className="w-3.5 h-3.5" />
                             Terkunci
@@ -593,6 +674,11 @@ export function JobsSheet({
                         )}
                       </button>
                     </div>
+                    {isBlockedByOther && !isLocked && (
+                      <p className="mt-1.5 text-[10.5px] font-bold text-amber-700">
+                        {liveBlockingReason}
+                      </p>
+                    )}
                   </article>
                 );
               })}

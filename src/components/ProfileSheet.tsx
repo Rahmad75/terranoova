@@ -12,6 +12,7 @@ import {
   Home,
   IdCard,
   Loader2,
+  Lock,
   LogOut,
   MessageCircle,
   ReceiptText,
@@ -26,6 +27,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { ALL_COUNTRIES, type Country } from '../data/countries';
+import {
+  formatActivityLockReason,
+  type ActiveActivityInfo,
+} from '../data/activeActivity';
 import { formatWalletAmount, JOB_BY_ID, type ActiveShift } from '../data/jobs';
 import {
   DEFAULT_PLAYER_STATUS,
@@ -68,6 +73,7 @@ interface ProfileSheetProps {
   activeSubMenu?: 'kerja' | 'gajiku' | 'belajar' | 'gelar' | null;
   visibleTitlesSummary?: string | null;
   playerStatus?: PlayerStatus;
+  activeActivity?: ActiveActivityInfo | null;
   inventory?: PlayerInventory;
   hasHouse?: boolean;
   focusStatusTrigger?: number;
@@ -99,6 +105,7 @@ export function ProfileSheet({
   activeSubMenu = null,
   visibleTitlesSummary = null,
   playerStatus = DEFAULT_PLAYER_STATUS,
+  activeActivity = null,
   inventory = {},
   hasHouse = false,
   focusStatusTrigger = 0,
@@ -800,8 +807,10 @@ export function ProfileSheet({
                   {STATUS_ACTION_LIST.map((action) => {
                     const cooldownMs = getActionCooldownRemainingMs(playerStatus, action.id, nowMs);
                     const needsHouse = Boolean(action.requiresHouse && !hasHouse);
+                    const blockedByActivity = Boolean(action.id === 'rest' && activeActivity);
                     const isPending = pendingActionId === action.id;
-                    const isDisabled = needsHouse || cooldownMs > 0 || pendingActionId !== null;
+                    const isDisabled =
+                      needsHouse || blockedByActivity || cooldownMs > 0 || pendingActionId !== null;
                     const Icon =
                       action.id === 'rest'
                         ? Home
@@ -849,21 +858,39 @@ export function ProfileSheet({
                           className={`mt-1.5 text-[10px] font-extrabold tabular-nums ${
                             needsHouse
                               ? 'text-rose-600'
-                              : cooldownMs > 0
+                              : blockedByActivity
                                 ? 'text-amber-700'
-                                : 'text-teal-700'
+                                : cooldownMs > 0
+                                  ? 'text-amber-700'
+                                  : 'text-teal-700'
                           }`}
                         >
                           {needsHouse
                             ? 'Butuh rumah dulu'
-                            : cooldownMs > 0
-                              ? formatStatusCooldown(cooldownMs)
-                              : action.cooldownLabel}
+                            : blockedByActivity
+                              ? 'Terkunci'
+                              : cooldownMs > 0
+                                ? formatStatusCooldown(cooldownMs)
+                                : action.cooldownLabel}
                         </span>
                       </button>
                     );
                   })}
                 </div>
+                {activeActivity && (
+                  <div className="mt-2 rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2 flex items-start gap-2 text-amber-900">
+                    <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <p className="text-[11px] font-bold leading-snug">
+                      Istirahat di Rumah terkunci.{' '}
+                      {formatActivityLockReason({
+                        ...activeActivity,
+                        remainingMs: Math.max(0, activeActivity.endsAt - nowMs),
+                        isFinished:
+                          activeActivity.isFinished || nowMs >= activeActivity.endsAt,
+                      })}
+                    </p>
+                  </div>
+                )}
               </>
             )}
           </div>

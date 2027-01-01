@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
 import {
+  formatActivityLockReason,
+  type ActiveActivityInfo,
+} from '../data/activeActivity';
+import {
   buildAlmamaterName,
   computeStudyProgress,
   EDUCATION_LEVELS,
@@ -45,7 +49,9 @@ interface BelajarSheetProps {
   onEnroll: (level: StudyingLevel, major?: EducationMajorId) => Promise<void>;
   onSubmitLesson: (level: StudyingLevel, pointsEarned: number) => Promise<boolean>;
   onClaimDiploma: (level: StudyingLevel) => Promise<void>;
+  onCancelStudy?: () => Promise<void>;
   onRequestKtp: () => void;
+  blockingActivity?: ActiveActivityInfo | null;
 }
 
 export function BelajarSheet({
@@ -58,13 +64,17 @@ export function BelajarSheet({
   onEnroll,
   onSubmitLesson,
   onClaimDiploma,
+  onCancelStudy,
   onRequestKtp,
+  blockingActivity = null,
 }: BelajarSheetProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyLevel, setBusyLevel] = useState<StudyingLevel | null>(null);
   const enrollingRef = useRef(false);
   const [claimingDiploma, setClaimingDiploma] = useState(false);
   const claimingRef = useRef(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [selectedMajor, setSelectedMajor] = useState<EducationMajorId | null>(null);
 
   // Quiz state
@@ -93,13 +103,17 @@ export function BelajarSheet({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (!isOpen || !education.studyingLevel) return;
+    if (!isOpen) {
+      setConfirmCancel(false);
+      return;
+    }
+    if (!education.studyingLevel && !blockingActivity) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isOpen, education.studyingLevel, education.studyStartedAt, education.lastLessonAt]);
+  }, [isOpen, education.studyingLevel, education.studyStartedAt, education.lastLessonAt, blockingActivity?.kind, blockingActivity?.endsAt]);
 
   const citizenCountry = useMemo(() => {
     if (!ktp) return null;
@@ -436,6 +450,21 @@ export function BelajarSheet({
                   </span>
                 )}
               </div>
+
+              {blockingActivity && !education.studyingLevel && (
+                <div className="mt-2 rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p className="text-[11.5px] font-bold leading-snug">
+                    Belajar terkunci.{' '}
+                    {formatActivityLockReason({
+                      ...blockingActivity,
+                      remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
+                      isFinished:
+                        blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
+                    })}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="h-px bg-slate-100 shrink-0" />
@@ -457,8 +486,19 @@ export function BelajarSheet({
                 const shortfall = Math.max(0, costLocal - walletAmount);
                 const hasEnoughFunds = walletAmount >= costLocal;
                 const needsMajorChoice = lvl.id === 'S1' && !education.educationMajor;
+                const isBlockedByOther = Boolean(blockingActivity) && !education.studyingLevel;
+                const liveBlockReason =
+                  isBlockedByOther && blockingActivity
+                    ? formatActivityLockReason({
+                        ...blockingActivity,
+                        remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
+                        isFinished:
+                          blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
+                      })
+                    : null;
                 const canClickEnroll =
                   isNextEligible &&
+                  !isBlockedByOther &&
                   hasEnoughFunds &&
                   (!needsMajorChoice || Boolean(selectedMajor));
 
@@ -640,6 +680,51 @@ export function BelajarSheet({
                             )}
                           </button>
                         )}
+
+                        {onCancelStudy && !studyProgress.canGraduate && (
+                          <div className="pt-0.5">
+                            {!confirmCancel ? (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancel(true)}
+                                className="w-full h-9 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11.5px] font-bold cursor-pointer"
+                              >
+                                Batalkan Belajar
+                              </button>
+                            ) : (
+                              <div className="rounded-xl bg-rose-50 border border-rose-300 p-2.5 flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-rose-800 leading-tight">
+                                  Yakin batal? Kemajuan sesi hilang & biaya yang sudah dibayar tidak kembali.
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancel(false)}
+                                    className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Tidak
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isCancelling}
+                                    onClick={async () => {
+                                      setIsCancelling(true);
+                                      try {
+                                        await onCancelStudy();
+                                        setConfirmCancel(false);
+                                      } finally {
+                                        setIsCancelling(false);
+                                      }
+                                    }}
+                                    className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                                  >
+                                    {isCancelling ? '…' : 'Batalkan'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -716,6 +801,13 @@ export function BelajarSheet({
                           </p>
                         )}
 
+                        {liveBlockReason && (
+                          <p className="text-[11px] font-bold text-amber-700 px-1 flex items-start gap-1">
+                            <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{liveBlockReason}</span>
+                          </p>
+                        )}
+
                         <button
                           type="button"
                           disabled={!canClickEnroll || busyLevel !== null}
@@ -730,6 +822,11 @@ export function BelajarSheet({
                             <>
                               <Loader2 className="w-4 h-4 animate-spin" />
                               Mendaftar…
+                            </>
+                          ) : liveBlockReason ? (
+                            <>
+                              <Lock className="w-4 h-4" />
+                              Terkunci
                             </>
                           ) : (
                             <>

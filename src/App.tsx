@@ -41,12 +41,18 @@ import {
   type Country,
 } from './data/countries';
 import {
+  computeStudyProgress,
   DEFAULT_EDUCATION_STATE,
   getEducationBonusPct,
   type EducationMajorId,
   type EducationState,
   type StudyingLevel,
 } from './data/education';
+import {
+  formatActivityLockReason,
+  getActiveActivity,
+  type ActiveActivityInfo,
+} from './data/activeActivity';
 import {
   getInstantFinishDiamondCost,
   HOUSE_LEVELS,
@@ -120,6 +126,8 @@ import {
   buyExpeditionVehicleInCloud,
   buyShopItemInCloud,
   cancelExpeditionInCloud,
+  cancelJobShiftInCloud,
+  cancelStudyInCloud,
   claimDailyRewardInCloud,
   claimDiplomaInCloud,
   claimJobShiftInCloud,
@@ -283,6 +291,23 @@ export default function App() {
       '-';
     return { ...resolved, cityName: capital };
   }, [house, fallbackPlayerHouse, ktp?.countryCode]);
+
+  const activeActivity = useMemo<ActiveActivityInfo | null>(
+    () =>
+      getActiveActivity({
+        activeShift,
+        education,
+        activeExpedition,
+      }),
+    [activeShift, education, activeExpedition],
+  );
+  const workBlockingActivity =
+    activeActivity && activeActivity.kind !== 'work' ? activeActivity : null;
+  const studyBlockingActivity =
+    activeActivity && activeActivity.kind !== 'study' ? activeActivity : null;
+  const expeditionBlockingActivity =
+    activeActivity && activeActivity.kind !== 'expedition' ? activeActivity : null;
+
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -508,6 +533,75 @@ export default function App() {
           // Ensure existing own house is published to publicHouses for other players
           if (finalState.house) {
             void syncPublicHouseToCloud(user.uid, finalState.ktp, finalState.house).catch(() => {});
+          }
+          // Auto-complete any activity whose finish time already passed while player was away
+          const loginNowMs = Date.now();
+          if (finalState.work.activeShift && loginNowMs >= finalState.work.activeShift.endsAt) {
+            const finishedShift = finalState.work.activeShift;
+            void claimJobShiftInCloud(
+              user.uid,
+              finishedShift.shiftId,
+              finalState.ktp.countryCode,
+            )
+              .then((res) => {
+                if (!active || !res.ok) return;
+                setActiveShift(null);
+                setWalletCurrency(res.walletCurrency);
+                setWalletAmount(res.walletAmount);
+                setJobSkills(res.jobSkills);
+                setProgress((prev) => {
+                  const next: PassportProgress = {
+                    ...prev,
+                    xp: res.xp,
+                    level: res.level,
+                  };
+                  savePassportProgress(next);
+                  return next;
+                });
+                const jobName = JOB_BY_ID[res.jobId]?.name ?? 'Kerja';
+                const formatted = formatWalletAmount(res.reward, res.walletCurrency);
+                setNotice(
+                  `Shift ${jobName} selesai saat kamu keluar! +${formatted} & +${res.xpGained} XP masuk Dompet.`,
+                );
+              })
+              .catch(() => {});
+          }
+          if (
+            finalState.education.studyingLevel &&
+            computeStudyProgress(finalState.education, loginNowMs)?.canGraduate
+          ) {
+            const finishedLevel = finalState.education.studyingLevel;
+            void claimDiplomaInCloud(user.uid, finishedLevel)
+              .then((res) => {
+                if (!active || !res.ok) return;
+                setEducation(res.education);
+                const bonus = getEducationBonusPct(res.graduatedLevel);
+                setNotice(
+                  `Belajar ${res.graduatedLevel} selesai saat kamu keluar! Ijazah diterima (+${bonus}% upah) & kegiatan kini bebas.`,
+                );
+              })
+              .catch(() => {});
+          }
+          if (
+            finalState.expedition.activeTrip &&
+            loginNowMs >=
+              finalState.expedition.activeTrip.startedAt +
+                finalState.expedition.activeTrip.durationSec * 1000
+          ) {
+            void completeExpeditionInCloud(user.uid, finalState.ktp.countryCode)
+              .then((res) => {
+                if (!active || !res.ok) return;
+                setActiveExpedition(null);
+                setIsFollowingTruck(false);
+                setWalletCurrency(res.walletCurrency);
+                setWalletAmount(res.walletAmount);
+                setExpeditionTotalOrders(res.totalOrders);
+                if (res.status) setPlayerStatus(res.status);
+                setNotice(
+                  `Ekspedisi selesai saat kamu keluar! ${formatSignedWalletAmount(res.netPaid, res.walletCurrency)} masuk Dompet.`,
+                );
+              })
+              .catch(() => {});
           }
           void loadPublicHouses(user.uid).then((list) => {
             if (active) setOtherHouses(list);
@@ -1516,7 +1610,9 @@ export default function App() {
           ktpCountryCode: ktp.countryCode,
         });
         if (!res.ok) {
-          if (res.reason === 'already_studying') {
+          if (res.reason === 'other_activity_active' && res.activity) {
+            setNotice(formatActivityLockReason(res.activity));
+          } else if (res.reason === 'already_studying') {
             setNotice('Kamu sedang menempuh pendidikan saat ini.');
           } else if (res.reason === 'already_completed') {
             setNotice(`Kamu sudah lulus ${level}.`);
@@ -1616,6 +1712,25 @@ export default function App() {
     [authUser, ktp],
   );
 
+  const handleCancelStudy = useCallback(async () => {
+    if (!authUser || !ktp) return;
+    try {
+      const res = await cancelStudyInCloud(authUser.uid);
+      if (!res.ok) {
+        if (res.reason === 'not_studying' && res.education) {
+          setEducation(res.education);
+        }
+        return;
+      }
+      setEducation(res.education);
+      setNotice(
+        'Belajar dibatalkan. Kemajuan sesi hilang & biaya yang sudah dibayar tidak kembali.',
+      );
+    } catch {
+      setNotice('Gagal membatalkan belajar. Coba lagi sebentar.');
+    }
+  }, [authUser, ktp]);
+
   const handleStartShift = useCallback(
     async (offer: CalculatedJobOffer) => {
       if (!authUser || !ktp) {
@@ -1643,7 +1758,9 @@ export default function App() {
       try {
         const res = await startJobShiftInCloud(authUser.uid, newShift);
         if (!res.ok) {
-          if (res.reason === 'shift_active') {
+          if (res.reason === 'other_activity_active' && res.activity) {
+            setNotice(formatActivityLockReason(res.activity));
+          } else if (res.reason === 'shift_active') {
             setActiveShift(res.existingShift);
             setNotice('Kamu masih memiliki shift aktif.');
           } else {
@@ -1726,6 +1843,25 @@ export default function App() {
     [authUser, ktp],
   );
 
+  const handleCancelShift = useCallback(async () => {
+    if (!authUser || !ktp) return;
+    try {
+      const res = await cancelJobShiftInCloud(authUser.uid);
+      if (!res.ok) {
+        if (res.reason === 'no_active_shift') {
+          setActiveShift(null);
+        }
+        return;
+      }
+      setActiveShift(null);
+      setNotice(
+        'Shift dibatalkan. Tidak dapat gaji dan XP, energi yang terpakai tidak kembali.',
+      );
+    } catch {
+      setNotice('Gagal membatalkan shift. Coba lagi sebentar.');
+    }
+  }, [authUser, ktp]);
+
   // Perbarui penurunan status secara real-time tiap menit selama pemain bermain
   useEffect(() => {
     if (!authUser || !ktp) return;
@@ -1770,7 +1906,9 @@ export default function App() {
         });
         if (!res.ok) {
           if (res.status) setPlayerStatus(res.status);
-          if (res.reason === 'house_required') {
+          if (res.reason === 'other_activity_active' && res.activity) {
+            setNotice(formatActivityLockReason(res.activity));
+          } else if (res.reason === 'house_required') {
             setNotice('Butuh rumah dulu untuk istirahat di rumah.');
           } else if (res.reason === 'cooldown') {
             const label = STATUS_ACTIONS[actionId].label;
@@ -2057,6 +2195,9 @@ export default function App() {
           knownHouse: playerHouse,
         });
         if (!res.ok) {
+          if (res.reason === 'other_activity_active' && res.activity) {
+            return { ok: false, error: formatActivityLockReason(res.activity) };
+          }
           if (res.reason === 'trip_active' && res.existingTrip) {
             setActiveExpedition(res.existingTrip);
             return { ok: false, error: 'Kamu masih memiliki perjalanan Ekspedisi aktif.' };
@@ -2141,7 +2282,7 @@ export default function App() {
       setWalletCurrency(res.walletCurrency);
       setWalletAmount(res.walletAmount);
       setNotice(
-        `Order dibatalkan. Denda 10%: ${formatWalletAmount(res.penaltyPaid, res.walletCurrency)}.`,
+        'Order Ekspedisi dibatalkan. Order hangus, tidak dapat bayaran, dan truk kembali ke garasi.',
       );
     } catch {
       setNotice('Gagal membatalkan order. Coba lagi.');
@@ -2554,6 +2695,7 @@ export default function App() {
         playerStatus={playerStatus}
         inventory={inventory}
         hasHouse={Boolean(playerHouse)}
+        activeActivity={activeActivity}
         focusStatusTrigger={focusStatusTrigger}
         onPerformStatusAction={handlePerformStatusAction}
         onBuyShopItem={handleBuyShopItem}
@@ -2613,6 +2755,7 @@ export default function App() {
         walletCurrency={effectiveWalletCurrency}
         walletAmount={walletAmount}
         activeShift={activeShift}
+        blockingActivity={workBlockingActivity}
         jobSkills={jobSkills}
         playerStatus={jobPlayerStatus}
         hasActiveExpedition={Boolean(activeExpedition)}
@@ -2620,6 +2763,7 @@ export default function App() {
         onClose={() => setIsJobsOpen(false)}
         onStartShift={handleStartShift}
         onClaimShift={handleClaimShift}
+        onCancelShift={handleCancelShift}
         onRequestKtp={() => {
           setIsJobsOpen(false);
           setIsOnboardingOpen(true);
@@ -2637,6 +2781,7 @@ export default function App() {
         ownedVehicle={expeditionVehicle}
         totalOrders={expeditionTotalOrders}
         activeTrip={activeExpedition}
+        blockingActivity={expeditionBlockingActivity}
         isFollowingTruck={isFollowingTruck}
         onClose={() => setIsExpeditionOpen(false)}
         onRequestKtp={() => {
@@ -2676,10 +2821,12 @@ export default function App() {
         education={education}
         walletAmount={walletAmount}
         walletCurrency={effectiveWalletCurrency}
+        blockingActivity={studyBlockingActivity}
         onClose={() => setIsBelajarOpen(false)}
         onEnroll={handleEnrollStudy}
         onSubmitLesson={handleSubmitLesson}
         onClaimDiploma={handleClaimDiploma}
+        onCancelStudy={handleCancelStudy}
         onRequestKtp={() => {
           setIsBelajarOpen(false);
           setIsOnboardingOpen(true);

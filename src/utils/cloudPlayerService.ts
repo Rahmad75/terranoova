@@ -77,7 +77,6 @@ import {
   type StatusActionId,
 } from '../data/status';
 import {
-  EXPEDITION_CANCEL_PENALTY_RATE,
   EXPEDITION_ENERGY_COST,
   getExpeditionVehicleCostLocal,
   sanitizeActiveExpedition,
@@ -108,6 +107,10 @@ import {
   sanitizeDailyRewardState,
   type DailyRewardState,
 } from '../data/dailyReward';
+import {
+  getActiveActivity,
+  type ActiveActivityInfo,
+} from '../data/activeActivity';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -1717,6 +1720,7 @@ export async function initializeWalletIfMissing(
 export type StartShiftResult =
   | { ok: true; shift: ActiveShift }
   | { ok: false; reason: 'shift_active'; existingShift: ActiveShift }
+  | { ok: false; reason: 'other_activity_active'; activity: ActiveActivityInfo }
   | { ok: false; reason: 'no_profile' };
 
 export async function startJobShiftInCloud(
@@ -1742,6 +1746,13 @@ export async function startJobShiftInCloud(
       if (existing) {
         return { ok: false, reason: 'shift_active', existingShift: existing } as const;
       }
+      const otherActivity = getActiveActivity({
+        education: sanitizeEducationState(data),
+        activeExpedition: sanitizeActiveExpedition(data.expedition),
+      });
+      if (otherActivity) {
+        return { ok: false, reason: 'other_activity_active', activity: otherActivity } as const;
+      }
       tx.set(
         userRef,
         {
@@ -1751,6 +1762,35 @@ export async function startJobShiftInCloud(
         { merge: true },
       );
       return { ok: true, shift: cleanShift } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export type CancelShiftResult =
+  | { ok: true }
+  | { ok: false; reason: 'no_active_shift' | 'no_profile' };
+
+export async function cancelJobShiftInCloud(uid: string): Promise<CancelShiftResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const data = snap.data() as CloudUserDoc;
+      const existing = sanitizeActiveShift(data.activeShift);
+      if (!existing) return { ok: false, reason: 'no_active_shift' } as const;
+      tx.set(
+        userRef,
+        {
+          activeShift: null,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return { ok: true } as const;
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1878,10 +1918,12 @@ export type EnrollStudyResult =
         | 'already_completed'
         | 'insufficient_funds'
         | 'major_required'
+        | 'other_activity_active'
         | 'no_profile';
       requiredCost?: number;
       walletAmount?: number;
       walletCurrency?: string;
+      activity?: ActiveActivityInfo;
     };
 
 export async function enrollStudyInCloud(
@@ -1905,6 +1947,13 @@ export async function enrollStudyInCloud(
       }
       if (current.studyingLevel) {
         return { ok: false, reason: 'already_studying' } as const;
+      }
+      const otherActivity = getActiveActivity({
+        activeShift: sanitizeActiveShift(data.activeShift),
+        activeExpedition: sanitizeActiveExpedition(data.expedition),
+      });
+      if (otherActivity) {
+        return { ok: false, reason: 'other_activity_active', activity: otherActivity } as const;
       }
       if (current.educationLevel !== config.prerequisite) {
         return { ok: false, reason: 'prerequisite_not_met' } as const;
@@ -2110,6 +2159,49 @@ export async function claimDiplomaInCloud(
   }
 }
 
+export type CancelStudyResult =
+  | { ok: true; education: EducationState; cancelledLevel: StudyingLevel }
+  | { ok: false; reason: 'not_studying' | 'no_profile'; education?: EducationState };
+
+export async function cancelStudyInCloud(uid: string): Promise<CancelStudyResult> {
+  const path = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
+      const current = sanitizeEducationState(snap.data() as CloudUserDoc);
+      if (!current.studyingLevel) {
+        return { ok: false, reason: 'not_studying', education: current } as const;
+      }
+      const cancelledLevel = current.studyingLevel;
+      tx.set(
+        userRef,
+        {
+          studyingLevel: null,
+          studyStartedAt: null,
+          studyPointsFromLessons: 0,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return {
+        ok: true,
+        cancelledLevel,
+        education: {
+          ...current,
+          studyingLevel: null,
+          studyStartedAt: null,
+          studyPointsFromLessons: 0,
+        },
+      } as const;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function saveTitleVisibilityInCloud(
   uid: string,
   rawVisibility: TitleVisibility,
@@ -2157,9 +2249,10 @@ export type PerformStatusActionResult =
   | { ok: true; status: PlayerStatus; actionId: StatusActionId }
   | {
       ok: false;
-      reason: 'cooldown' | 'house_required' | 'no_profile';
+      reason: 'cooldown' | 'house_required' | 'other_activity_active' | 'no_profile';
       status?: PlayerStatus;
       remainingMs?: number;
+      activity?: ActiveActivityInfo;
     };
 
 export async function performStatusActionInCloud(
@@ -2185,6 +2278,24 @@ export async function performStatusActionInCloud(
       const snap = await tx.get(userRef);
       if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
       const data = snap.data() as CloudUserDoc & Record<string, unknown>;
+
+      if (actionId === 'rest') {
+        const running = getActiveActivity({
+          activeShift: sanitizeActiveShift(data.activeShift),
+          education: sanitizeEducationState(data),
+          activeExpedition: sanitizeActiveExpedition(data.expedition),
+        });
+        if (running) {
+          const nowMs = Date.now();
+          const { status: current } = sanitizePlayerStatus(data.status, nowMs);
+          return {
+            ok: false,
+            reason: 'other_activity_active',
+            status: applyStatusDecay(current, nowMs).status,
+            activity: running,
+          } as const;
+        }
+      }
 
       if (actionDef.requiresHouse) {
         const resolvedHouse = await resolvePlayerHouseInTransaction(
@@ -2311,7 +2422,12 @@ export async function buyExpeditionVehicleInCloud(
 
 export type StartExpeditionResult =
   | { ok: true; trip: ActiveExpedition }
-  | { ok: false; reason: 'trip_active' | 'house_required' | 'no_profile'; existingTrip?: ActiveExpedition };
+  | {
+      ok: false;
+      reason: 'trip_active' | 'other_activity_active' | 'house_required' | 'no_profile';
+      existingTrip?: ActiveExpedition;
+      activity?: ActiveActivityInfo;
+    };
 
 export type StartExpeditionOptions = PlayerHouseLookupOptions;
 
@@ -2363,6 +2479,14 @@ export async function startExpeditionInCloud(
       const existing = sanitizeActiveExpedition(data.expedition);
       if (existing) {
         return { ok: false, reason: 'trip_active', existingTrip: existing } as const;
+      }
+
+      const otherActivity = getActiveActivity({
+        activeShift: sanitizeActiveShift(data.activeShift),
+        education: sanitizeEducationState(data),
+      });
+      if (otherActivity) {
+        return { ok: false, reason: 'other_activity_active', activity: otherActivity } as const;
       }
 
       tx.set(
@@ -2490,14 +2614,12 @@ export async function cancelExpeditionInCloud(
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
           ? Math.max(0, Math.round(data.walletAmount))
           : 0;
-      const penaltyPaid = Math.max(0, Math.round(existing.payment * EXPEDITION_CANCEL_PENALTY_RATE));
-      const newWalletAmount = clamp(currentWallet - penaltyPaid, 0, 1000000000000);
 
+      // Order hangus, tidak dapat bayaran, truk kembali ke rumah sebagai garasi.
       tx.set(
         userRef,
         {
           expedition: null,
-          walletAmount: newWalletAmount,
           updatedAt: serverTimestamp(),
         },
         { merge: true },
@@ -2505,8 +2627,8 @@ export async function cancelExpeditionInCloud(
 
       return {
         ok: true,
-        penaltyPaid,
-        walletAmount: newWalletAmount,
+        penaltyPaid: 0,
+        walletAmount: currentWallet,
         walletCurrency,
       } as const;
     });
