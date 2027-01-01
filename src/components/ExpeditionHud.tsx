@@ -80,6 +80,7 @@ export function ExpeditionHud({
       <div className="fixed left-3 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-2">
         <button
           type="button"
+          data-tutorial="expedition-order-btn"
           onClick={onOpenOrderBoard}
           aria-label={
             trip

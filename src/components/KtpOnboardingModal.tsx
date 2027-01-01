@@ -167,7 +167,10 @@ export function KtpOnboardingModal({
             </div>
 
             {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto overscroll-contain px-5 pb-4 space-y-4">
+            <div
+              data-tutorial="ktp-form-fields"
+              className="flex-1 overflow-y-auto overscroll-contain px-5 pb-4 space-y-4"
+            >
               {/* 1. Username */}
               <div>
                 <label

@@ -27,6 +27,7 @@ import { KtpOnboardingModal } from './components/KtpOnboardingModal';
 import { OtherHousePanel } from './components/OtherHousePanel';
 import { ProfileSheet } from './components/ProfileSheet';
 import { TopBar } from './components/TopBar';
+import { TutorialOverlay } from './components/TutorialOverlay';
 import {
   WorldMap,
   type HighlightedSuggestionMap,
@@ -51,6 +52,7 @@ import {
 } from './data/houseLevels';
 import {
   formatWalletAmount,
+  getTotalCompletedShifts,
   JOB_BY_ID,
   type ActiveShift,
   type CalculatedJobOffer,
@@ -86,12 +88,26 @@ import {
   type ExpeditionOrder,
   type ExpeditionVehicleId,
 } from './data/expedition';
+import {
+  computeAutoCompletedStepIds,
+  createInitialTutorialState,
+  createLegacyCompletedTutorialState,
+  getNextIncompleteStepIndex,
+  getTutorialRewardLocal,
+  loadLocalTutorialState,
+  mergeCompletedStep,
+  saveLocalTutorialState,
+  TUTORIAL_STEPS,
+  type TutorialState,
+  type TutorialStepId,
+} from './data/tutorial';
 import { auth } from './firebase';
 import {
   buyExpeditionVehicleInCloud,
   cancelExpeditionInCloud,
   claimDiplomaInCloud,
   claimJobShiftInCloud,
+  claimTutorialRewardInCloud,
   completeExpeditionInCloud,
   createCloudProfileWithUsername,
   enrollStudyInCloud,
@@ -114,6 +130,7 @@ import {
   safeMergeUserToCloud,
   savePlayerStatusInCloud,
   saveTitleVisibilityInCloud,
+  saveTutorialStateInCloud,
   startExpeditionInCloud,
   startJobShiftInCloud,
   submitLessonPointsInCloud,
@@ -203,6 +220,8 @@ export default function App() {
   const [expeditionBoardWindow, setExpeditionBoardWindow] = useState<number>(() =>
     getBoardWindowIndex(Date.now()),
   );
+  const [tutorialState, setTutorialState] = useState<TutorialState | null>(null);
+  const [isTutorialBusy, setIsTutorialBusy] = useState(false);
   const [fallbackPlayerHouse, setFallbackPlayerHouse] = useState<PlayerHouse | null>(null);
 
   // Non-destructive shared fallback lookup ONLY when primary `house` state is null
@@ -272,6 +291,8 @@ export default function App() {
   hydratedHouseRef.current = house;
   const playerStatusRef = useRef<PlayerStatus>(playerStatus);
   playerStatusRef.current = playerStatus;
+  const tutorialStateRef = useRef<TutorialState | null>(tutorialState);
+  tutorialStateRef.current = tutorialState;
 
   // Auth gate & Firestore hydration + one-time legacy localStorage migration
   useEffect(() => {
@@ -299,6 +320,7 @@ export default function App() {
         setExpeditionVehicle(null);
         setExpeditionTotalOrders(0);
         setActiveExpedition(null);
+        setTutorialState(null);
         setIsFollowingTruck(false);
         setIsOnboardingOpen(false);
         setOnboardingDefaults({});
@@ -381,6 +403,49 @@ export default function App() {
           setExpeditionTotalOrders(finalState.expedition.totalOrders);
           setActiveExpedition(finalState.expedition.activeTrip);
           setIsOnboardingOpen(false);
+          {
+            const autoDone = computeAutoCompletedStepIds({
+              hasKtp: true,
+              hasHouse: Boolean(finalState.house),
+              hasWorked:
+                Boolean(finalState.work.activeShift) ||
+                getTotalCompletedShifts(finalState.work.jobSkills) > 0,
+              hasStudied:
+                Boolean(finalState.education.studyingLevel) ||
+                finalState.education.educationLevel !== 'SD' ||
+                finalState.education.studyPointsFromLessons > 0,
+              hasExpedition:
+                Boolean(finalState.expedition.activeTrip) ||
+                finalState.expedition.totalOrders > 0,
+            });
+            const existingTut = finalState.tutorial ?? loadLocalTutorialState(user.uid);
+            let resolvedTut: TutorialState;
+            if (!existingTut) {
+              if (finalState.house) {
+                // Old player with KTP + house: do NOT auto-open tutorial
+                resolvedTut = createLegacyCompletedTutorialState(autoDone);
+              } else {
+                const nextStep = getNextIncompleteStepIndex(0, autoDone);
+                resolvedTut = {
+                  ...createInitialTutorialState(),
+                  step: nextStep,
+                  completedSteps: autoDone,
+                };
+              }
+            } else {
+              const mergedDone = Array.from(new Set([...existingTut.completedSteps, ...autoDone]));
+              resolvedTut = {
+                ...existingTut,
+                completedSteps: mergedDone,
+                step:
+                  existingTut.completed || existingTut.skipped
+                    ? existingTut.step
+                    : getNextIncompleteStepIndex(existingTut.step, mergedDone),
+              };
+            }
+            saveLocalTutorialState(user.uid, resolvedTut);
+            setTutorialState(resolvedTut);
+          }
           if (!flag) {
             markLegacyDataMigrated(user.uid, 'cloud_loaded', finalState.ktp.username);
           }
@@ -492,6 +557,12 @@ export default function App() {
         }
 
         setKtp(null);
+        {
+          const savedLocalTut = loadLocalTutorialState(user.uid);
+          const initTut = savedLocalTut ?? createInitialTutorialState();
+          saveLocalTutorialState(user.uid, initTut);
+          setTutorialState(initTut);
+        }
         setIsOnboardingOpen(true);
       } catch (err) {
         if (!active) return;
@@ -577,12 +648,15 @@ export default function App() {
       }
 
       const legacy = pendingLegacyRef.current;
+      const baseTut = tutorialStateRef.current ?? loadLocalTutorialState(authUser.uid) ?? createInitialTutorialState();
+      const ktpCompletedTut = mergeCompletedStep(mergeCompletedStep(baseTut, 'welcome'), 'ktp');
       try {
         const result = await createCloudProfileWithUsername({
           user: authUser,
           ktp: newKtp,
           initialProgress: legacy?.progress,
           initialHouse: legacy?.house,
+          initialTutorial: ktpCompletedTut,
         });
 
         if (!result.ok) {
@@ -643,6 +717,8 @@ export default function App() {
         setEducation(result.state.education);
         setTitleVisibility(result.state.titleVisibility);
         setPlayerStatus(result.state.status);
+        saveLocalTutorialState(authUser.uid, ktpCompletedTut);
+        setTutorialState(ktpCompletedTut);
         return { ok: true };
       } catch (err) {
         console.error('[Terranoova Migration Debug] Gagal menyimpan KTP:', err);
@@ -1080,13 +1156,195 @@ export default function App() {
     }
   }, [house, progress, authUser, ktp]);
 
+  const persistTutorial = useCallback(
+    (next: TutorialState, syncCloud = true) => {
+      setTutorialState(next);
+      if (!authUser) return;
+      saveLocalTutorialState(authUser.uid, next);
+      if (syncCloud && ktp) {
+        void saveTutorialStateInCloud(authUser.uid, next).catch(() => {});
+      }
+    },
+    [authUser, ktp],
+  );
+
+  const completeTutorialStep = useCallback(
+    (stepId: TutorialStepId) => {
+      const current = tutorialStateRef.current;
+      if (!current || current.completed || current.skipped) return;
+      const next = mergeCompletedStep(current, stepId);
+      if (next === current) return;
+      persistTutorial(next, true);
+    },
+    [persistTutorial],
+  );
+
+  const handleTutorialAdvance = useCallback(async () => {
+    const current = tutorialStateRef.current;
+    if (!current || isTutorialBusy) return;
+    const activeDef = TUTORIAL_STEPS[current.step];
+    if (!activeDef) return;
+
+    if (activeDef.id === 'closing') {
+      const doneSet = new Set(current.completedSteps);
+      doneSet.add('closing');
+      const finalState: TutorialState = {
+        ...current,
+        completedSteps: Array.from(doneSet),
+        completed: true,
+        skipped: false,
+        dismissed: true,
+        updatedAt: Date.now(),
+      };
+      if (authUser && ktp && !current.rewardClaimed) {
+        setIsTutorialBusy(true);
+        try {
+          const res = await claimTutorialRewardInCloud(authUser.uid, finalState, ktp.countryCode);
+          if (res.ok) {
+            setWalletCurrency(res.walletCurrency);
+            setWalletAmount(res.walletAmount);
+            saveLocalTutorialState(authUser.uid, res.tutorial);
+            setTutorialState(res.tutorial);
+            setNotice(
+              `Tutorial selesai! +${formatWalletAmount(res.rewardAdded, res.walletCurrency)} masuk Dompet.`,
+            );
+          } else {
+            const fallback = res.tutorial ?? { ...finalState, rewardClaimed: true };
+            saveLocalTutorialState(authUser.uid, fallback);
+            setTutorialState(fallback);
+            setNotice('Tutorial selesai! Selamat menjelajahi Terranoova.');
+          }
+        } catch {
+          persistTutorial(finalState, true);
+          setNotice('Tutorial selesai! Gagal mengambil hadiah sekarang, coba cek koneksimu.');
+        } finally {
+          setIsTutorialBusy(false);
+        }
+      } else {
+        persistTutorial(finalState, true);
+        setNotice('Tutorial selesai! Selamat menjelajahi Terranoova.');
+      }
+      return;
+    }
+
+    completeTutorialStep(activeDef.id);
+  }, [authUser, ktp, isTutorialBusy, completeTutorialStep, persistTutorial]);
+
+  const handleTutorialSkip = useCallback(() => {
+    const current = tutorialStateRef.current;
+    if (!current || isTutorialBusy) return;
+    const activeDef = TUTORIAL_STEPS[current.step];
+    if (!activeDef) return;
+    if (activeDef.id === 'closing') {
+      persistTutorial(
+        {
+          ...current,
+          skipped: true,
+          dismissed: true,
+          updatedAt: Date.now(),
+        },
+        true,
+      );
+      return;
+    }
+    const next = mergeCompletedStep(current, activeDef.id);
+    persistTutorial(next, true);
+  }, [isTutorialBusy, persistTutorial]);
+
+  const handleTutorialClose = useCallback(() => {
+    const current = tutorialStateRef.current;
+    if (!current) return;
+    persistTutorial(
+      {
+        ...current,
+        dismissed: true,
+        updatedAt: Date.now(),
+      },
+      true,
+    );
+  }, [persistTutorial]);
+
+  const handleRestartTutorial = useCallback(() => {
+    const current = tutorialStateRef.current;
+    const restarted: TutorialState = {
+      step: 0,
+      completedSteps: [],
+      skipped: false,
+      completed: false,
+      // Strictly keep rewardClaimed so drink-money reward is one-time only
+      rewardClaimed: Boolean(current?.rewardClaimed),
+      dismissed: false,
+      updatedAt: Date.now(),
+    };
+    setIsProfileOpen(false);
+    setIsJobsOpen(false);
+    setIsExpeditionOpen(false);
+    setIsGajikuOpen(false);
+    setIsBelajarOpen(false);
+    setIsGelarOpen(false);
+    setIsHouseOpen(false);
+    persistTutorial(restarted, true);
+  }, [ktp, persistTutorial]);
+
+  const handleShareGame = useCallback(async () => {
+    const url = typeof window !== 'undefined' ? window.location.href : '';
+    const shareText = 'Yuk main Terranoova! Jelajahi 195 negara, bangun rumah pertamamu, kerja, dan kirim ekspedisi.';
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({ title: 'Terranoova', text: shareText, url });
+        setNotice('Terima kasih sudah membagikan Terranoova!');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(`${shareText} ${url}`.trim());
+        setNotice('Tautan Terranoova disalin! Bagikan ke temanmu.');
+        return;
+      }
+      setNotice('Salin tautan aplikasi ini dari browser untuk dibagikan.');
+    } catch {
+      // User cancelled share dialog — do nothing
+    }
+  }, []);
+
+  // Auto-complete tutorial steps when player genuinely completes the real actions
+  useEffect(() => {
+    if (!tutorialState || tutorialState.completed || tutorialState.skipped || tutorialState.dismissed) {
+      return;
+    }
+    const activeId = TUTORIAL_STEPS[tutorialState.step]?.id;
+    if (!activeId) return;
+    if (activeId === 'ktp' && ktp && !isOnboardingOpen) {
+      completeTutorialStep('ktp');
+    } else if (activeId === 'house' && playerHouse) {
+      completeTutorialStep('house');
+    } else if (activeId === 'work' && (activeShift || getTotalCompletedShifts(jobSkills) > 0)) {
+      completeTutorialStep('work');
+    } else if (activeId === 'study' && isBelajarOpen) {
+      completeTutorialStep('study');
+    } else if (activeId === 'expedition' && (activeExpedition || expeditionTotalOrders > 0)) {
+      completeTutorialStep('expedition');
+    }
+  }, [
+    tutorialState,
+    ktp,
+    isOnboardingOpen,
+    playerHouse,
+    activeShift,
+    jobSkills,
+    isBelajarOpen,
+    activeExpedition,
+    expeditionTotalOrders,
+    completeTutorialStep,
+  ]);
+
   const handleFlyToHouse = useCallback(() => {
     if (!playerHouse) return;
     setIsHouseOpen(false);
     setIsCountryPanelOpen(false);
     clearBuildingPopup();
     setFlyToHouseTrigger((prev) => prev + 1);
-  }, [playerHouse, clearBuildingPopup]);
+    completeTutorialStep('house_panel');
+  }, [playerHouse, clearBuildingPopup, completeTutorialStep]);
 
   const handleOpenChat = useCallback(() => {
     setIsWorldSheetOpen(false);
@@ -1471,12 +1729,18 @@ export default function App() {
             const label = STATUS_ACTIONS[actionId].label;
             const wait = formatStatusCooldown(res.remainingMs ?? 0);
             setNotice(`${label} masih cooldown (${wait}).`);
+            if (actionId === 'rest') {
+              completeTutorialStep('status');
+            }
           }
           return;
         }
         setPlayerStatus(res.status);
         const def = STATUS_ACTIONS[actionId];
         setNotice(`${def.label} berhasil! ${def.rewardSummary}.`);
+        if (actionId === 'rest' || actionId === 'walk' || actionId === 'chat') {
+          completeTutorialStep('status');
+        }
       } catch (err) {
         let detail = err instanceof Error ? err.message : '';
         try {
@@ -1492,7 +1756,7 @@ export default function App() {
         );
       }
     },
-    [authUser, ktp, playerHouse],
+    [authUser, ktp, playerHouse, completeTutorialStep],
   );
 
   const handleBuyExpeditionVehicle = useCallback(
@@ -2018,6 +2282,8 @@ export default function App() {
         onOpenGajiku={handleOpenGajiku}
         onOpenBelajar={handleOpenBelajar}
         onOpenGelar={handleOpenGelar}
+        onRestartTutorial={handleRestartTutorial}
+        onShare={handleShareGame}
         onLogout={handleLogout}
       />
 
@@ -2166,6 +2432,85 @@ export default function App() {
         onCreateKtp={handleCreateKtp}
         onStartHunting={handleStartHunting}
       />
+
+      {/* Interactive spotlight onboarding tutorial for new players (resumable & replayable from Diri) */}
+      {(() => {
+        const candidateStep = tutorialState ? TUTORIAL_STEPS[tutorialState.step] : TUTORIAL_STEPS[0];
+        const showTut = Boolean(
+          tutorialState &&
+            !tutorialState.completed &&
+            !tutorialState.skipped &&
+            !tutorialState.dismissed &&
+            !(isOnboardingOpen && candidateStep.id !== 'welcome' && candidateStep.id !== 'ktp'),
+        );
+        const activeStep = showTut ? candidateStep : TUTORIAL_STEPS[0];
+        let targetSelector: string | null = null;
+        if (showTut) {
+          switch (activeStep.id) {
+            case 'ktp':
+              targetSelector = isOnboardingOpen ? '[data-tutorial="ktp-form-fields"]' : null;
+              break;
+            case 'house':
+              if (isHouseOpen && suggestions.length === 0) {
+                targetSelector = '[data-tutorial="house-suggest-btn"]';
+              } else if (!isHouseOpen && !activeSuggestion && !tappedBuilding) {
+                targetSelector = '[data-tutorial="nav-rumah"]';
+              }
+              break;
+            case 'house_panel':
+              targetSelector = isHouseOpen
+                ? '[data-tutorial="house-fly-btn"]'
+                : '[data-tutorial="nav-rumah"]';
+              break;
+            case 'work':
+              targetSelector = isJobsOpen
+                ? '[data-tutorial="job-start-btn"]'
+                : isProfileOpen
+                  ? '[data-tutorial="menu-kerja"]'
+                  : '[data-tutorial="nav-diri"]';
+              break;
+            case 'status':
+              targetSelector = isProfileOpen
+                ? '[data-tutorial="status-rest-btn"]'
+                : '[data-tutorial="nav-diri"]';
+              break;
+            case 'study':
+              targetSelector = isBelajarOpen
+                ? '[data-tutorial="belajar-panel"]'
+                : isProfileOpen
+                  ? '[data-tutorial="menu-belajar"]'
+                  : '[data-tutorial="nav-diri"]';
+              break;
+            case 'expedition':
+              targetSelector = isExpeditionOpen
+                ? '[data-tutorial="expedition-take-btn"]'
+                : '[data-tutorial="expedition-order-btn"]';
+              break;
+            case 'closing':
+              targetSelector = isProfileOpen ? '[data-tutorial="share-btn"]' : null;
+              break;
+            default:
+              targetSelector = null;
+          }
+        }
+        const rewardLabel = ktp
+          ? formatWalletAmount(getTutorialRewardLocal(effectiveWalletCurrency), effectiveWalletCurrency)
+          : null;
+        return (
+          <TutorialOverlay
+            isOpen={showTut}
+            step={activeStep}
+            targetSelector={targetSelector}
+            rewardLabel={rewardLabel}
+            rewardClaimed={Boolean(tutorialState?.rewardClaimed)}
+            isBusy={isTutorialBusy}
+            onAdvance={handleTutorialAdvance}
+            onSkip={handleTutorialSkip}
+            onClose={handleTutorialClose}
+            onShare={handleShareGame}
+          />
+        );
+      })()}
     </main>
   );
 }

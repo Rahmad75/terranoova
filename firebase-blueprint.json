@@ -161,6 +161,10 @@
           "type": "object",
           "description": "Active Ekspedisi trip: { orderId?, cargo, fromCity, toCity, emptyKm, deliveryKm, payment, cost, net, vehicle, isRental, startedAt, durationSec, routePolyline } or null."
         },
+        "tutorial": {
+          "type": "object",
+          "description": "Optional onboarding tutorial state: { step, completedSteps, skipped, completed, rewardClaimed, dismissed, updatedAt }."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

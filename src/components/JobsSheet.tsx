@@ -389,7 +389,7 @@ export function JobsSheet({
 
             {/* Job cards list */}
             <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3 space-y-2.5 pb-safe">
-              {sortedOffers.map((offer) => {
+              {sortedOffers.map((offer, offerIdx) => {
                 const isStartingThis = startingJobId === offer.job.id;
                 const isLocked = offer.isLocked;
                 const isDisabled = isLocked || Boolean(activeShift) || startingJobId !== null;
@@ -563,6 +563,7 @@ export function JobsSheet({
 
                       <button
                         type="button"
+                        data-tutorial={offerIdx === 0 && !isLocked ? 'job-start-btn' : undefined}
                         onClick={() => handleStart(offer)}
                         disabled={isDisabled}
                         className={`h-10 px-3.5 rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 transition-all ${

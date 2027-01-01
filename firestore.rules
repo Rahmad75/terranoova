@@ -213,6 +213,19 @@ service cloud.firestore {
       );
     }
 
+    function isValidTutorial(t) {
+      return t is map
+        && t.keys().hasAll(['step', 'completedSteps', 'skipped', 'completed', 'rewardClaimed', 'dismissed', 'updatedAt'])
+        && t.keys().hasOnly(['step', 'completedSteps', 'skipped', 'completed', 'rewardClaimed', 'dismissed', 'updatedAt'])
+        && t.step is int && t.step >= 0 && t.step <= 9
+        && t.completedSteps is list && t.completedSteps.size() <= 12
+        && t.skipped is bool
+        && t.completed is bool
+        && t.rewardClaimed is bool
+        && t.dismissed is bool
+        && t.updatedAt is number && t.updatedAt >= 0;
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -265,6 +278,7 @@ service cloud.firestore {
           'expeditionVehicle',
           'expeditionTotalOrders',
           'expedition',
+          'tutorial',
           'createdAt',
           'updatedAt'
         ])
@@ -301,6 +315,7 @@ service cloud.firestore {
         && (!('expeditionVehicle' in data) || (data.expeditionVehicle == null || (data.expeditionVehicle is string && data.expeditionVehicle in ['pickup', 'engkel', 'besar', 'trailer'])))
         && (!('expeditionTotalOrders' in data) || (data.expeditionTotalOrders is int && data.expeditionTotalOrders >= 0 && data.expeditionTotalOrders <= 1000000))
         && (!('expedition' in data) || isValidExpedition(data.expedition))
+        && (!('tutorial' in data) || data.tutorial == null || isValidTutorial(data.tutorial))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -533,10 +548,24 @@ service cloud.firestore {
             && (!('expedition' in changedKeys()) || isValidExpedition(incoming().expedition))
             && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
           )
+          // Action: Save onboarding tutorial progress
+          || (
+            changedKeys().hasOnly(['tutorial', 'updatedAt'])
+            && isValidTutorial(incoming().tutorial)
+          )
+          // Action: Claim one-time tutorial completion reward (local currency into wallet, never Gold/Diamond)
+          || (
+            changedKeys().hasOnly(['tutorial', 'walletCurrency', 'walletAmount', 'updatedAt'])
+            && isValidTutorial(incoming().tutorial)
+            && incoming().tutorial.rewardClaimed == true
+            && (!('tutorial' in existing()) || existing().tutorial == null || !('rewardClaimed' in existing().tutorial) || existing().tutorial.rewardClaimed == false)
+            && (!('walletCurrency' in changedKeys()) || isValidWalletCurrency(incoming().walletCurrency))
+            && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
+          )
           // Action: Safe per-field cloud + local backfill merge on login
           || (
             isValidUserData(incoming())
-            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'updatedAt'])
+            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'updatedAt'])
           )
         );
 

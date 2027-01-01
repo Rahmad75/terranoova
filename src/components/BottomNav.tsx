@@ -73,6 +73,7 @@ export function BottomNav({
               <button
                 key={item.id}
                 type="button"
+                data-tutorial={`nav-${item.id}`}
                 onClick={() => onSelectTab(item.id)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl px-0.5 py-1 transition-colors cursor-pointer ${

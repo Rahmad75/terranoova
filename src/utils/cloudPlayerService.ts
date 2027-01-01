@@ -85,6 +85,11 @@ import {
   type CloudExpeditionDoc,
   type ExpeditionVehicleId,
 } from '../data/expedition';
+import {
+  getTutorialRewardLocal,
+  sanitizeTutorialState,
+  type TutorialState,
+} from '../data/tutorial';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -196,6 +201,7 @@ export interface CloudUserDoc {
   expeditionVehicle?: ExpeditionVehicleId | null;
   expeditionTotalOrders?: number;
   expedition?: CloudExpeditionDoc | ActiveExpedition | null;
+  tutorial?: TutorialState | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -224,6 +230,7 @@ export interface HydratedPlayerState {
   status: PlayerStatus;
   statusNeedsInit?: boolean;
   expedition: ExpeditionPlayerState;
+  tutorial: TutorialState | null;
   houseTimerCompleted?: boolean;
 }
 
@@ -538,6 +545,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       totalOrders: expeditionTotalOrders,
       activeTrip: activeExpedition,
     },
+    tutorial: sanitizeTutorialState(docData.tutorial),
     houseTimerCompleted,
   };
 }
@@ -764,8 +772,9 @@ export async function createCloudProfileWithUsername(params: {
   ktp: PlayerKtp;
   initialProgress?: PassportProgress;
   initialHouse?: PlayerHouse | null;
+  initialTutorial?: TutorialState | null;
 }): Promise<CreateProfileResult> {
-  const { user, ktp, initialProgress, initialHouse } = params;
+  const { user, ktp, initialProgress, initialHouse, initialTutorial } = params;
   const username = ktp.username.trim();
   if (!isValidUsername(username)) {
     return { ok: false, reason: 'invalid_username' };
@@ -844,6 +853,7 @@ export async function createCloudProfileWithUsername(params: {
           almamater: null,
           titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
           status: initialStatus,
+          ...(initialTutorial ? { tutorial: sanitizeTutorialState(initialTutorial) } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -891,6 +901,7 @@ export async function createCloudProfileWithUsername(params: {
           totalOrders: 0,
           activeTrip: null,
         },
+        tutorial: initialTutorial ? sanitizeTutorialState(initialTutorial) : null,
       },
     };
   } catch (error) {
@@ -1472,6 +1483,7 @@ export function mergeCloudAndLocalState(
       status: cloudState.status,
       statusNeedsInit: cloudState.statusNeedsInit,
       expedition: cloudState.expedition,
+      tutorial: cloudState.tutorial,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -2676,3 +2688,110 @@ export function findMatchingPublicHouse(
   }
   return null;
 }
+
+export async function saveTutorialStateInCloud(
+  uid: string,
+  tutorial: TutorialState,
+): Promise<TutorialState> {
+  const clean = sanitizeTutorialState(tutorial) ?? {
+    step: 0,
+    completedSteps: [],
+    skipped: false,
+    completed: false,
+    rewardClaimed: false,
+    dismissed: false,
+    updatedAt: Date.now(),
+  };
+  const payload: TutorialState = {
+    ...clean,
+    updatedAt: Date.now(),
+  };
+  const userRef = doc(db, 'users', uid);
+  try {
+    await setDoc(
+      userRef,
+      {
+        tutorial: payload,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export type ClaimTutorialRewardResult =
+  | {
+      ok: true;
+      tutorial: TutorialState;
+      walletCurrency: string;
+      walletAmount: number;
+      rewardAdded: number;
+    }
+  | {
+      ok: false;
+      reason: 'already_claimed' | 'no_profile';
+      tutorial?: TutorialState | null;
+    };
+
+export async function claimTutorialRewardInCloud(
+  uid: string,
+  finalTutorial: TutorialState,
+  ktpCountryCode: string,
+): Promise<ClaimTutorialRewardResult> {
+  const userRef = doc(db, 'users', uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: 'no_profile' as const };
+      }
+      const data = snap.data() as CloudUserDoc;
+      const existingTutorial = sanitizeTutorialState(data.tutorial);
+      if (existingTutorial?.rewardClaimed) {
+        return {
+          ok: false as const,
+          reason: 'already_claimed' as const,
+          tutorial: existingTutorial,
+        };
+      }
+      const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, data.citizenshipCode || ktpCountryCode);
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, data.walletAmount)
+          : 0;
+      const rewardAdded = getTutorialRewardLocal(walletCurrency);
+      const nextWallet = clamp(Math.round(currentWallet + rewardAdded), 0, 1000000000000);
+      const nextTutorial: TutorialState = {
+        ...finalTutorial,
+        completed: true,
+        skipped: false,
+        dismissed: true,
+        rewardClaimed: true,
+        updatedAt: Date.now(),
+      };
+      tx.set(
+        userRef,
+        {
+          tutorial: nextTutorial,
+          walletCurrency,
+          walletAmount: nextWallet,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return {
+        ok: true as const,
+        tutorial: nextTutorial,
+        walletCurrency,
+        walletAmount: nextWallet,
+        rewardAdded,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+

@@ -217,6 +217,7 @@ export function HouseSheet({
 
                 <button
                   type="button"
+                  data-tutorial="house-suggest-btn"
                   disabled={isScanningSuggestions}
                   onClick={onRequestSuggestions}
                   className="w-full h-12 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 active:scale-[0.98] disabled:opacity-75 text-white text-[14.5px] font-extrabold shadow-[0_8px_22px_rgba(5,150,105,0.3)] inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
@@ -354,7 +355,10 @@ export function HouseSheet({
                 return (
                   <div className="relative rounded-2xl overflow-hidden border border-slate-100 shadow-sm">
                     <HouseModelPreview level={house.level} className="w-full h-40 block" />
-                    <div className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/92 backdrop-blur-sm border border-white text-[11px] font-extrabold text-slate-800 shadow-sm">
+                    <div
+                      data-tutorial="house-level-badge"
+                      className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/92 backdrop-blur-sm border border-white text-[11px] font-extrabold text-slate-800 shadow-sm"
+                    >
                       <span>Level {house.level} dari 10</span>
                     </div>
                     <div
@@ -383,6 +387,7 @@ export function HouseSheet({
                   </h3>
                   <button
                     type="button"
+                    data-tutorial="house-fly-btn"
                     onClick={onFlyToHouse}
                     className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 text-[12px] font-bold shrink-0 transition-colors cursor-pointer"
                   >

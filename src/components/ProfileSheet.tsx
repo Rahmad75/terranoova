@@ -13,6 +13,8 @@ import {
   LogOut,
   MessageCircle,
   ReceiptText,
+  RotateCcw,
+  Share2,
   Sparkles,
   Stamp,
   Trophy,
@@ -66,6 +68,8 @@ interface ProfileSheetProps {
   onOpenGajiku?: () => void;
   onOpenBelajar?: () => void;
   onOpenGelar?: () => void;
+  onRestartTutorial?: () => void;
+  onShare?: () => void;
   onLogout?: () => void;
 }
 
@@ -90,6 +94,8 @@ export function ProfileSheet({
   onOpenGajiku,
   onOpenBelajar,
   onOpenGelar,
+  onRestartTutorial,
+  onShare,
   onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -275,7 +281,10 @@ export function ProfileSheet({
               </div>
             ) : (
               <>
-                <div className="rounded-2xl bg-gradient-to-br from-slate-50 via-white to-sky-50/60 border border-slate-200/90 p-3.5 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
+                <div
+                  data-tutorial="status-card"
+                  className="rounded-2xl bg-gradient-to-br from-slate-50 via-white to-sky-50/60 border border-slate-200/90 p-3.5 shadow-[0_2px_10px_rgba(15,23,42,0.04)]"
+                >
                   {/* Mood Row */}
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <div className="flex items-center gap-2 min-w-0">
@@ -430,6 +439,7 @@ export function ProfileSheet({
                       <button
                         key={action.id}
                         type="button"
+                        data-tutorial={action.id === 'rest' ? 'status-rest-btn' : undefined}
                         disabled={isDisabled}
                         onClick={() => handleActionClick(action.id)}
                         className={`flex flex-col items-center justify-between text-center rounded-2xl border px-2 py-2.5 transition-all ${
@@ -518,6 +528,7 @@ export function ProfileSheet({
               <div className="grid grid-cols-4 gap-2">
                 <button
                   type="button"
+                  data-tutorial="menu-kerja"
                   onClick={() => onOpenJobs?.()}
                   className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
                     activeSubMenu === 'kerja'
@@ -544,6 +555,7 @@ export function ProfileSheet({
 
                 <button
                   type="button"
+                  data-tutorial="menu-belajar"
                   onClick={() => onOpenBelajar?.()}
                   className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl border text-[11.5px] font-extrabold transition-all cursor-pointer ${
                     activeSubMenu === 'belajar'
@@ -577,6 +589,33 @@ export function ProfileSheet({
                       ? `Dompet: ${formatWalletAmount(walletAmount, walletCurrency)}`
                       : null}
                 </p>
+              )}
+
+              {(onRestartTutorial || onShare) && (
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  {onShare && (
+                    <button
+                      type="button"
+                      data-tutorial="share-btn"
+                      onClick={onShare}
+                      className="h-9 px-3 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200/90 text-sky-800 text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Bagikan</span>
+                    </button>
+                  )}
+                  {onRestartTutorial && (
+                    <button
+                      type="button"
+                      data-tutorial="restart-tutorial-btn"
+                      onClick={onRestartTutorial}
+                      className="h-9 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Ulangi Tutorial</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}

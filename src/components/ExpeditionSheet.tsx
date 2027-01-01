@@ -575,7 +575,7 @@ export function ExpeditionSheet({
                 </span>
               </div>
 
-              {orders.map((order) => {
+              {orders.map((order, orderIdx) => {
                 const alreadyTaken = takenOrderIds.includes(order.orderId);
                 const isTakingThis = takingOrderId === order.orderId;
                 const isDisabled = Boolean(activeTrip) || alreadyTaken || takingOrderId !== null;
@@ -615,6 +615,7 @@ export function ExpeditionSheet({
 
                       <button
                         type="button"
+                        data-tutorial={orderIdx === 0 && !alreadyTaken ? 'expedition-take-btn' : undefined}
                         disabled={isDisabled}
                         onClick={() => handleTake(order)}
                         className={`h-9 px-3.5 rounded-xl text-[12px] font-extrabold shrink-0 inline-flex items-center justify-center gap-1.5 transition-all ${
