@@ -22,6 +22,7 @@ import {
   type TitleVisibilityKey,
 } from '../data/titles';
 import {
+  getCountryCurrencyCode,
   getSafeHouseAreaM2,
   publicHouseToPlayerHouse,
   type PublicHouse,
@@ -101,13 +102,20 @@ export function OtherHousePanel({ house, onClose }: OtherHousePanelProps) {
   const hasSyncedPublicTitles = house.ownerVisibleTitles !== undefined;
   const visibleTitles = house.ownerVisibleTitles ?? {};
   const wealthTitle = visibleTitles.kekayaan?.trim() || null;
-  const hasPublicWealthAmount =
-    Boolean(wealthTitle) &&
-    typeof house.ownerWealthTotal === 'number' &&
-    Number.isFinite(house.ownerWealthTotal) &&
-    house.ownerWealthTotal >= 0 &&
-    typeof house.ownerWealthCurrency === 'string' &&
-    house.ownerWealthCurrency.trim().length > 0;
+  const rawWealthTotal =
+    typeof house.ownerWealthTotal === 'number'
+      ? house.ownerWealthTotal
+      : typeof house.ownerWealthTotal === 'string' && String(house.ownerWealthTotal).trim() !== ''
+        ? Number(house.ownerWealthTotal)
+        : NaN;
+  const resolvedWealthTotal =
+    Boolean(wealthTitle) && Number.isFinite(rawWealthTotal) && rawWealthTotal >= 0
+      ? Math.round(rawWealthTotal)
+      : null;
+  const resolvedWealthCurrency =
+    typeof house.ownerWealthCurrency === 'string' && house.ownerWealthCurrency.trim().length > 0
+      ? house.ownerWealthCurrency.trim().toUpperCase()
+      : getCountryCurrencyCode(house.ownerCitizenshipCode);
 
   const shownTitleEntries = TITLE_VISIBILITY_CHIPS.filter((chip) => chip.key !== 'kekayaan')
     .map((chip) => ({
@@ -196,15 +204,15 @@ export function OtherHousePanel({ house, onClose }: OtherHousePanelProps) {
 
             {wealthTitle && (
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-50/90 border border-amber-200 text-amber-900">
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
                   <Coins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                   <span className="text-[11px] font-extrabold tabular-nums truncate">
-                    {hasPublicWealthAmount
-                      ? `Kekayaan: ${formatWalletAmount(house.ownerWealthTotal!, house.ownerWealthCurrency!)}`
+                    {resolvedWealthTotal !== null
+                      ? `Kekayaan: ${formatWalletAmount(resolvedWealthTotal, resolvedWealthCurrency)}`
                       : 'Kekayaan'}
                   </span>
                 </div>
-                <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[10px] font-black text-amber-900 shrink-0">
+                <span className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[10px] font-black text-amber-900 shrink-0 whitespace-nowrap">
                   {wealthTitle}
                 </span>
               </div>

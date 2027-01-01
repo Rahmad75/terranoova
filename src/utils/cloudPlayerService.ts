@@ -2804,6 +2804,28 @@ export async function loadPublicHouses(excludeUid?: string): Promise<PublicHouse
       const lng = typeof data.lng === 'number' && Number.isFinite(data.lng) ? data.lng : centroid[0];
       const lat = typeof data.lat === 'number' && Number.isFinite(data.lat) ? data.lat : centroid[1];
 
+      const ownerCitizenshipCode = (data.ownerCitizenshipCode || data.countryCode).toUpperCase();
+      const rawWealthTotal =
+        typeof data.ownerWealthTotal === 'number'
+          ? data.ownerWealthTotal
+          : typeof data.ownerWealthTotal === 'string' && String(data.ownerWealthTotal).trim() !== ''
+            ? Number(data.ownerWealthTotal)
+            : NaN;
+      const parsedWealthTotal =
+        Number.isFinite(rawWealthTotal) && rawWealthTotal >= 0
+          ? Math.min(Math.round(rawWealthTotal), 100000000000000)
+          : undefined;
+      const rawWealthCurrency =
+        typeof data.ownerWealthCurrency === 'string'
+          ? data.ownerWealthCurrency.trim().toUpperCase()
+          : '';
+      const parsedWealthCurrency =
+        parsedWealthTotal !== undefined
+          ? /^[A-Z]{3,5}$/.test(rawWealthCurrency)
+            ? rawWealthCurrency
+            : getCountryCurrencyCode(ownerCitizenshipCode)
+          : undefined;
+
       houses.push({
         ownerUid,
         ownerUsername: data.ownerUsername,
@@ -2821,18 +2843,9 @@ export async function loadPublicHouses(excludeUid?: string): Promise<PublicHouse
           !Array.isArray(data.ownerVisibleTitles)
             ? sanitizePublicOwnerVisibleTitles(data.ownerVisibleTitles)
             : undefined,
-        ownerWealthTotal:
-          typeof data.ownerWealthTotal === 'number' &&
-          Number.isFinite(data.ownerWealthTotal) &&
-          data.ownerWealthTotal >= 0
-            ? Math.min(Math.round(data.ownerWealthTotal), 100000000000000)
-            : undefined,
-        ownerWealthCurrency:
-          typeof data.ownerWealthCurrency === 'string' &&
-          /^[A-Z]{3,5}$/.test(data.ownerWealthCurrency.toUpperCase())
-            ? data.ownerWealthCurrency.toUpperCase()
-            : undefined,
-        ownerCitizenshipCode: (data.ownerCitizenshipCode || data.countryCode).toUpperCase(),
+        ownerWealthTotal: parsedWealthTotal,
+        ownerWealthCurrency: parsedWealthCurrency,
+        ownerCitizenshipCode,
         ownerCitizenshipName: data.ownerCitizenshipName || data.countryName || data.countryCode,
         countryCode: data.countryCode.toUpperCase(),
         countryName: data.countryName || data.countryCode,
