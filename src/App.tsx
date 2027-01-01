@@ -96,11 +96,13 @@ import {
   createCloudProfileWithUsername,
   enrollStudyInCloud,
   findMatchingPublicHouse,
+  getCountryCapitalName,
   getCountryCurrencyCode,
   initializeWalletIfMissing,
   isLegacyDataMigrated,
   isUsernameAvailable,
   loadCloudProfile,
+  loadOwnGarageHouseFallback,
   loadPublicHouses,
   logAllLocalStorageKeys,
   markLegacyDataMigrated,
@@ -196,6 +198,39 @@ export default function App() {
   const [expeditionBoardWindow, setExpeditionBoardWindow] = useState<number>(() =>
     getBoardWindowIndex(Date.now()),
   );
+  const [expeditionFallbackHouse, setExpeditionFallbackHouse] = useState<PlayerHouse | null>(null);
+
+  // Non-destructive fallback lookup ONLY when primary `house` state is null
+  useEffect(() => {
+    if (house || !authUser || !ktp) {
+      setExpeditionFallbackHouse(null);
+      return;
+    }
+    let cancelled = false;
+    void loadOwnGarageHouseFallback({
+      uid: authUser.uid,
+      username: ktp.username,
+      countryCode: ktp.countryCode,
+    }).then((found) => {
+      if (!cancelled) setExpeditionFallbackHouse(found);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [house, authUser, ktp]);
+
+  // Same exact house source as map label ("Rumah ...") & HouseSheet, with capital fallback if city empty
+  const expeditionGarageHouse = useMemo<PlayerHouse | null>(() => {
+    const source = house ?? expeditionFallbackHouse;
+    if (!source) return null;
+    const rawCity = source.cityName?.trim() ?? '';
+    if (rawCity && rawCity !== '-') return source;
+    const capital =
+      getCountryCapitalName(source.countryCode) ||
+      getCountryCapitalName(ktp?.countryCode) ||
+      '-';
+    return { ...source, cityName: capital };
+  }, [house, expeditionFallbackHouse, ktp?.countryCode]);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -1447,23 +1482,22 @@ export default function App() {
 
   const handleTakeExpeditionOrder = useCallback(
     async (order: ExpeditionOrder): Promise<{ ok: boolean; error?: string }> => {
-      if (!authUser || !ktp || !house) {
-        const msg = 'Buat KTP dan klaim rumah dulu sebelum mengambil order.';
-        setNotice(`Gagal mengambil order: ${msg}`);
-        return { ok: false, error: msg };
+      if (!authUser || !ktp) {
+        return { ok: false, error: 'Buat KTP dulu sebelum mengambil order.' };
+      }
+      if (!expeditionGarageHouse) {
+        return { ok: false, error: 'Klaim rumah dulu sebagai garasi Ekspedisi.' };
       }
       if (activeExpedition) {
-        const msg = 'Selesaikan atau batalkan perjalanan yang sedang aktif dulu.';
-        setNotice(`Gagal mengambil order: ${msg}`);
-        return { ok: false, error: msg };
+        return { ok: false, error: 'Selesaikan atau batalkan perjalanan yang sedang aktif dulu.' };
       }
       const cur = walletCurrency || getCountryCurrencyCode(ktp.countryCode);
       try {
         // 1. Ambil rute OSRM (overview=simplified, geometries=polyline, timeout 8s) dengan cadangan garis lurus.
         const resolved = await resolveExpeditionRoute({
           order,
-          garageLng: house.lng,
-          garageLat: house.lat,
+          garageLng: expeditionGarageHouse.lng,
+          garageLat: expeditionGarageHouse.lat,
           currencyCode: cur,
         });
         const newTrip: ActiveExpedition = {
@@ -1484,22 +1518,20 @@ export default function App() {
           route: resolved.route,
         };
         // 2. Simpan ke Firestore dengan merge (hanya routePolyline string, tanpa nested array).
-        const res = await startExpeditionInCloud(authUser.uid, newTrip);
+        const res = await startExpeditionInCloud(authUser.uid, newTrip, {
+          username: ktp.username,
+          countryCode: ktp.countryCode,
+          knownHouse: expeditionGarageHouse,
+        });
         if (!res.ok) {
           if (res.reason === 'trip_active' && res.existingTrip) {
             setActiveExpedition(res.existingTrip);
-            const msg = 'Kamu masih memiliki perjalanan Ekspedisi aktif.';
-            setNotice(`Gagal mengambil order: ${msg}`);
-            return { ok: false, error: msg };
+            return { ok: false, error: 'Kamu masih memiliki perjalanan Ekspedisi aktif.' };
           }
           if (res.reason === 'house_required') {
-            const msg = 'Klaim rumah dulu sebagai garasi Ekspedisi.';
-            setNotice(`Gagal mengambil order: ${msg}`);
-            return { ok: false, error: msg };
+            return { ok: false, error: 'Klaim rumah dulu sebagai garasi Ekspedisi.' };
           }
-          const msg = 'Profil pemain tidak ditemukan di cloud.';
-          setNotice(`Gagal mengambil order: ${msg}`);
-          return { ok: false, error: msg };
+          return { ok: false, error: 'Profil pemain tidak ditemukan di cloud.' };
         }
         // 3. Setelah berhasil tersimpan: tutup papan order, gambar rute & truk, terbang kamera ke truk, munculkan bilah perjalanan.
         markOrderIdTaken(authUser.uid, order.boardWindow, order.orderId);
@@ -1524,11 +1556,11 @@ export default function App() {
           // keep original error string
         }
         console.error('Gagal mengambil order Ekspedisi:', err);
-        setNotice(`Gagal mengambil order: ${message}`);
+        // Cukup tampilkan satu kali di banner merah dalam panel Ekspedisi (tanpa toast ganda).
         return { ok: false, error: message };
       }
     },
-    [authUser, ktp, house, activeExpedition, walletCurrency],
+    [authUser, ktp, expeditionGarageHouse, activeExpedition, walletCurrency],
   );
 
   const handleCompleteExpedition = useCallback(async () => {
@@ -1644,7 +1676,7 @@ export default function App() {
   }, []);
 
   const availableExpeditionOrderCount = useMemo(() => {
-    if (!ktp || !house) return 0;
+    if (!ktp || !expeditionGarageHouse) return 0;
     const prefix = `exp-${ktp.countryCode.toUpperCase()}-${expeditionBoardWindow}-`;
     const takenCount = getTakenOrderIds(authUser?.uid ?? null, expeditionBoardWindow).filter(
       (id) => id.startsWith(prefix),
@@ -1652,7 +1684,7 @@ export default function App() {
     return Math.max(0, EXPEDITION_ORDER_BOARD_COUNT - takenCount);
     // Recompute when active trip or sheet state changes so the badge stays in sync.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ktp, house, authUser?.uid, expeditionBoardWindow, activeExpedition, isExpeditionOpen]);
+  }, [ktp, expeditionGarageHouse, authUser?.uid, expeditionBoardWindow, activeExpedition, isExpeditionOpen]);
 
   const moodInfo = useMemo(() => getMoodInfo(playerStatus), [playerStatus]);
   const jobPlayerStatus = useMemo(
@@ -1994,7 +2026,7 @@ export default function App() {
         isOpen={isExpeditionOpen}
         uid={authUser?.uid ?? null}
         ktp={ktp}
-        house={house}
+        house={expeditionGarageHouse}
         walletCurrency={effectiveWalletCurrency}
         walletAmount={walletAmount}
         ownedVehicle={expeditionVehicle}
