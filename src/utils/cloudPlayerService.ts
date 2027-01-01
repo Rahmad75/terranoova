@@ -158,6 +158,8 @@ export interface PublicHouse {
   ownerAvatarId?: string;
   ownerLevel?: number;
   ownerVisibleTitles?: PublicOwnerVisibleTitles;
+  ownerWealthTotal?: number;
+  ownerWealthCurrency?: string;
   ownerCitizenshipCode: string;
   ownerCitizenshipName: string;
   countryCode: string;
@@ -180,6 +182,8 @@ interface CloudPublicHouseDoc {
   ownerAvatarId?: string;
   ownerLevel?: number;
   ownerVisibleTitles?: Record<string, unknown>;
+  ownerWealthTotal?: number;
+  ownerWealthCurrency?: string;
   ownerCitizenshipCode: string;
   ownerCitizenshipName: string;
   countryCode: string;
@@ -2667,6 +2671,8 @@ export interface PublicOwnerProfilePayload {
   avatarId: string;
   level: number;
   visibleTitles: PublicOwnerVisibleTitles;
+  wealthTotal?: number;
+  wealthCurrency?: string;
 }
 
 export async function syncPublicHouseToCloud(
@@ -2735,9 +2741,21 @@ export async function syncPublicHouseToCloud(
       10000,
     );
     payload.ownerVisibleTitles = sanitizePublicOwnerVisibleTitles(publicProfile.visibleTitles);
+    if (
+      payload.ownerVisibleTitles &&
+      typeof (payload.ownerVisibleTitles as PublicOwnerVisibleTitles).kekayaan === 'string' &&
+      typeof publicProfile.wealthTotal === 'number' &&
+      Number.isFinite(publicProfile.wealthTotal) &&
+      publicProfile.wealthTotal >= 0 &&
+      typeof publicProfile.wealthCurrency === 'string' &&
+      /^[A-Z]{3,5}$/.test(publicProfile.wealthCurrency.toUpperCase())
+    ) {
+      payload.ownerWealthTotal = clamp(Math.round(publicProfile.wealthTotal), 0, 100000000000000);
+      payload.ownerWealthCurrency = publicProfile.wealthCurrency.toUpperCase();
+    }
   }
 
-  // Strictly NO email, ktpNumber, walletAmount, gold, diamond, or house value in publicHouses!
+  // Strictly NO email, ktpNumber, walletAmount, gold, diamond, or house value breakdown in publicHouses!
   const path = `publicHouses/${uid}`;
   try {
     // When publicProfile is provided, write the complete document without nested-map merge
@@ -2797,7 +2815,23 @@ export async function loadPublicHouses(excludeUid?: string): Promise<PublicHouse
           typeof data.ownerLevel === 'number' && Number.isFinite(data.ownerLevel)
             ? clamp(Math.floor(data.ownerLevel), 1, 10000)
             : undefined,
-        ownerVisibleTitles: sanitizePublicOwnerVisibleTitles(data.ownerVisibleTitles),
+        ownerVisibleTitles:
+          data.ownerVisibleTitles &&
+          typeof data.ownerVisibleTitles === 'object' &&
+          !Array.isArray(data.ownerVisibleTitles)
+            ? sanitizePublicOwnerVisibleTitles(data.ownerVisibleTitles)
+            : undefined,
+        ownerWealthTotal:
+          typeof data.ownerWealthTotal === 'number' &&
+          Number.isFinite(data.ownerWealthTotal) &&
+          data.ownerWealthTotal >= 0
+            ? Math.min(Math.round(data.ownerWealthTotal), 100000000000000)
+            : undefined,
+        ownerWealthCurrency:
+          typeof data.ownerWealthCurrency === 'string' &&
+          /^[A-Z]{3,5}$/.test(data.ownerWealthCurrency.toUpperCase())
+            ? data.ownerWealthCurrency.toUpperCase()
+            : undefined,
         ownerCitizenshipCode: (data.ownerCitizenshipCode || data.countryCode).toUpperCase(),
         ownerCitizenshipName: data.ownerCitizenshipName || data.countryName || data.countryCode,
         countryCode: data.countryCode.toUpperCase(),

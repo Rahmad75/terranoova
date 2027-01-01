@@ -5,6 +5,7 @@ import {
   getNextLevelThreshold,
   JOB_BY_ID,
   MAX_CAREER_LEVEL,
+  roundCurrencyNominal,
   type JobDefinition,
   type JobId,
   type JobSkillsMap,
@@ -301,6 +302,17 @@ export function formatNumberId(value: number): string {
   return safe.toLocaleString('id-ID');
 }
 
+export function getWealthTotalInCurrency(
+  wealthInfo: Pick<WealthTitleInfo, 'totalValue'>,
+  currencyCode: string,
+): number {
+  const safeTotal = Number.isFinite(wealthInfo.totalValue)
+    ? Math.max(0, wealthInfo.totalValue)
+    : 0;
+  const factor = getCurrencyFactor(currencyCode || 'USD');
+  return roundCurrencyNominal(safeTotal * factor);
+}
+
 export function buildVisibleTitlesSummary(params: {
   visibility: TitleVisibility;
   officeLabel: string;
@@ -374,7 +386,7 @@ export function buildVisibleTitlesMap(params: {
     result.pendidikan = params.educationLabel.trim().slice(0, 80);
   }
   if (params.visibility.kekayaan && params.wealthLabel.trim()) {
-    // Hanya nama gelar kekayaan — tidak pernah mengirim saldo Dompet, nilai Rumah, atau Gold.
+    // Hanya nama gelar kekayaan — nominal total dikirim terpisah saat toggle aktif, tanpa rincian Dompet/Rumah/Gold.
     result.kekayaan = params.wealthLabel.trim().slice(0, 80);
   }
   if (params.visibility.premium && params.premiumLabel && params.premiumLabel.trim()) {

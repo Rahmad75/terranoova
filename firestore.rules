@@ -389,6 +389,8 @@ service cloud.firestore {
           'ownerAvatarId',
           'ownerLevel',
           'ownerVisibleTitles',
+          'ownerWealthTotal',
+          'ownerWealthCurrency',
           'ownerCitizenshipCode',
           'ownerCitizenshipName',
           'countryCode',
@@ -411,6 +413,8 @@ service cloud.firestore {
         && (!('ownerAvatarId' in h) || (h.ownerAvatarId is string && h.ownerAvatarId.size() >= 1 && h.ownerAvatarId.size() <= 32 && h.ownerAvatarId.matches('^[a-zA-Z0-9_\\-]+$')))
         && (!('ownerLevel' in h) || (h.ownerLevel is int && h.ownerLevel >= 1 && h.ownerLevel <= 10000))
         && (!('ownerVisibleTitles' in h) || isValidPublicOwnerVisibleTitles(h.ownerVisibleTitles))
+        && (!('ownerWealthTotal' in h) || (h.ownerWealthTotal is number && h.ownerWealthTotal >= 0 && h.ownerWealthTotal <= 100000000000000))
+        && (!('ownerWealthCurrency' in h) || (h.ownerWealthCurrency is string && h.ownerWealthCurrency.size() >= 3 && h.ownerWealthCurrency.size() <= 5 && h.ownerWealthCurrency.matches('^[A-Z]{3,5}$')))
         && h.ownerCitizenshipCode is string && h.ownerCitizenshipCode.size() >= 2 && h.ownerCitizenshipCode.size() <= 3 && h.ownerCitizenshipCode.matches('^[A-Z]{2,3}$')
         && h.ownerCitizenshipName is string && h.ownerCitizenshipName.size() >= 1 && h.ownerCitizenshipName.size() <= 100
         && h.countryCode is string && h.countryCode.size() >= 2 && h.countryCode.size() <= 3 && h.countryCode.matches('^[A-Z]{2,3}$')
@@ -679,6 +683,8 @@ service cloud.firestore {
           'ownerAvatarId',
           'ownerLevel',
           'ownerVisibleTitles',
+          'ownerWealthTotal',
+          'ownerWealthCurrency',
           'ownerCitizenshipCode',
           'ownerCitizenshipName',
           'countryCode',

@@ -73,6 +73,7 @@ import {
   getHighestJobTitleInfo,
   getOfficeTitleInfo,
   getWealthTitleInfo,
+  getWealthTotalInCurrency,
   type TitleVisibility,
   type TitleVisibilityKey,
 } from './data/titles';
@@ -530,10 +531,8 @@ export default function App() {
           if (finalState.house && finalState.houseTimerCompleted) {
             void syncHouseToCloud(user.uid, finalState.house).catch(() => {});
           }
-          // Ensure existing own house is published to publicHouses for other players
-          if (finalState.house) {
-            void syncPublicHouseToCloud(user.uid, finalState.ktp, finalState.house).catch(() => {});
-          }
+          // Public house profile (avatar, level, visible titles, wealth total when enabled)
+          // is synced immediately by the publicProfileSyncSignature effect once loading completes.
           // Auto-complete any activity whose finish time already passed while player was away
           const loginNowMs = Date.now();
           if (finalState.work.activeShift && loginNowMs >= finalState.work.activeShift.endsAt) {
@@ -2366,10 +2365,21 @@ export default function App() {
     [playerStatus.energy, moodInfo.value],
   );
 
-  const { visibleTitlesSummary, publicOwnerTitles } = useMemo(() => {
+  const {
+    visibleTitlesSummary,
+    publicOwnerTitles,
+    publicWealthTotal,
+    publicWealthCurrency,
+  } = useMemo(() => {
     if (!ktp) {
-      return { visibleTitlesSummary: null, publicOwnerTitles: {} };
+      return {
+        visibleTitlesSummary: null,
+        publicOwnerTitles: {},
+        publicWealthTotal: undefined as number | undefined,
+        publicWealthCurrency: undefined as string | undefined,
+      };
     }
+    const ktpCurrency = getCountryCurrencyCode(ktp.countryCode);
     const officeInfo = getOfficeTitleInfo();
     const jobInfo = getHighestJobTitleInfo(jobSkills);
     const eduInfo = getEducationTitleInfo(education.educationLevel);
@@ -2379,6 +2389,7 @@ export default function App() {
       house: playerHouse,
       gold: progress.gold,
     });
+    const showWealth = Boolean(titleVisibility.kekayaan);
     return {
       visibleTitlesSummary: buildVisibleTitlesSummary({
         visibility: titleVisibility,
@@ -2394,6 +2405,10 @@ export default function App() {
         educationLabel: eduInfo.name,
         wealthLabel: wealthInfo.name,
       }),
+      publicWealthTotal: showWealth
+        ? getWealthTotalInCurrency(wealthInfo, ktpCurrency)
+        : undefined,
+      publicWealthCurrency: showWealth ? ktpCurrency : undefined,
     };
   }, [
     ktp,
@@ -2419,11 +2434,22 @@ export default function App() {
       hp: playerHouse.price ?? null,
       hc: playerHouse.cityName,
       vt: publicOwnerTitles,
+      wt: publicWealthTotal ?? null,
+      wc: publicWealthCurrency ?? null,
     });
-  }, [authUser, ktp, playerHouse, progress.level, publicOwnerTitles]);
+  }, [
+    authUser,
+    ktp,
+    playerHouse,
+    progress.level,
+    publicOwnerTitles,
+    publicWealthTotal,
+    publicWealthCurrency,
+  ]);
 
   // Sinkronkan data publik pemilik (avatar, level, negara KTP, gelar yang ditampilkan,
-  // serta nama gelar kekayaan saja — tanpa saldo/email) saat login & saat berubah.
+  // serta total kekayaan dalam mata uang KTP bila Kekayaan aktif — tanpa rincian Dompet/Rumah/Gold atau email)
+  // segera saat masuk dan setiap kekayaan, level, rumah, atau gelarnya berubah.
   useEffect(() => {
     if (!authUser || !ktp || !playerHouse || profileLoading || !publicProfileSyncSignature) return;
     if (lastSyncedPublicProfileSigRef.current === publicProfileSyncSignature) return;
@@ -2433,22 +2459,43 @@ export default function App() {
     const currentHouse = playerHouse;
     const currentLevel = progress.level;
     const currentTitles = publicOwnerTitles;
+    const currentWealthTotal = publicWealthTotal;
+    const currentWealthCurrency = publicWealthCurrency;
     const sig = publicProfileSyncSignature;
+    const isInitialSync = lastSyncedPublicProfileSigRef.current === null;
 
-    const timer = window.setTimeout(() => {
+    const runSync = () => {
       void syncPublicHouseToCloud(uid, currentKtp, currentHouse, {
         avatarId: currentKtp.avatarId,
         level: currentLevel,
         visibleTitles: currentTitles,
+        wealthTotal: currentWealthTotal,
+        wealthCurrency: currentWealthCurrency,
       })
         .then(() => {
           lastSyncedPublicProfileSigRef.current = sig;
         })
         .catch(() => {});
-    }, 1200);
+    };
 
+    if (isInitialSync) {
+      runSync();
+      return;
+    }
+
+    const timer = window.setTimeout(runSync, 1000);
     return () => window.clearTimeout(timer);
-  }, [authUser, ktp, playerHouse, profileLoading, publicProfileSyncSignature, progress.level, publicOwnerTitles]);
+  }, [
+    authUser,
+    ktp,
+    playerHouse,
+    profileLoading,
+    publicProfileSyncSignature,
+    progress.level,
+    publicOwnerTitles,
+    publicWealthTotal,
+    publicWealthCurrency,
+  ]);
 
   const hasBuildingPopup = Boolean(tappedBuilding || wrongCountryName);
 

@@ -256,7 +256,18 @@
         },
         "ownerVisibleTitles": {
           "type": "object",
-          "description": "Optional map of owner titles toggled ON for others ({ jabatan?, pekerjaan?, pendidikan?, kekayaan?, premium?, landmark? }). Contains title names only — never exact wallet, house value, or gold balances."
+          "description": "Optional map of owner titles toggled ON for others ({ jabatan?, pekerjaan?, pendidikan?, kekayaan?, premium?, landmark? }). Contains title names only — never wallet, house value, or gold breakdown."
+        },
+        "ownerWealthTotal": {
+          "type": "number",
+          "description": "Optional public total wealth (wallet + house value + gold x 10) expressed in the owner's KTP currency. Omitted whenever the owner hides Kekayaan. Never includes component breakdown."
+        },
+        "ownerWealthCurrency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 5,
+          "pattern": "^[A-Z]{3,5}$",
+          "description": "Optional ISO currency code for ownerWealthTotal (owner's KTP currency). Omitted whenever the owner hides Kekayaan."
         },
         "ownerCitizenshipCode": {
           "type": "string",
