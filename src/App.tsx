@@ -1343,8 +1343,18 @@ export default function App() {
         }
         setActiveShift(res.shift);
         setNotice(`Shift ${offer.job.name} dimulai (${offer.durationMin} menit).`);
-      } catch {
-        setNotice('Gagal memulai shift. Periksa koneksi internetmu.');
+      } catch (err) {
+        let message = err instanceof Error ? err.message : String(err);
+        try {
+          const parsed = JSON.parse(message) as { error?: string };
+          if (parsed && typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
+            message = parsed.error;
+          }
+        } catch {
+          // keep original error text
+        }
+        console.error('Gagal memulai shift Kerja:', err);
+        setNotice(`Gagal memulai shift: ${message}`);
       }
     },
     [authUser, ktp, activeShift],
@@ -1389,8 +1399,18 @@ export default function App() {
         } else {
           setNotice(`Gaji diterima: +${formattedReward} & +${res.xpGained} XP!`);
         }
-      } catch {
-        setNotice('Gagal mengambil gaji. Coba lagi sebentar.');
+      } catch (err) {
+        let message = err instanceof Error ? err.message : String(err);
+        try {
+          const parsed = JSON.parse(message) as { error?: string };
+          if (parsed && typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
+            message = parsed.error;
+          }
+        } catch {
+          // keep original error text
+        }
+        console.error('Gagal mengambil gaji shift:', err);
+        setNotice(`Gagal mengambil gaji: ${message}`);
       }
     },
     [authUser, ktp],
