@@ -165,6 +165,10 @@
           "type": "object",
           "description": "Optional onboarding tutorial state: { step, completedSteps, skipped, completed, rewardClaimed, dismissed, updatedAt }."
         },
+        "inventory": {
+          "type": "object",
+          "description": "Optional Tas item stacks map ({ minuman_segar?, makanan_ringan?, makanan_berat? } -> integer count 0..9999)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -226,6 +226,15 @@ service cloud.firestore {
         && t.updatedAt is number && t.updatedAt >= 0;
     }
 
+    function isValidInventory(inv) {
+      return inv is map
+        && inv.size() <= 30
+        && inv.keys().hasOnly(['minuman_segar', 'makanan_ringan', 'makanan_berat'])
+        && (!('minuman_segar' in inv) || (inv.minuman_segar is int && inv.minuman_segar >= 0 && inv.minuman_segar <= 9999))
+        && (!('makanan_ringan' in inv) || (inv.makanan_ringan is int && inv.makanan_ringan >= 0 && inv.makanan_ringan <= 9999))
+        && (!('makanan_berat' in inv) || (inv.makanan_berat is int && inv.makanan_berat >= 0 && inv.makanan_berat <= 9999));
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -279,6 +288,7 @@ service cloud.firestore {
           'expeditionTotalOrders',
           'expedition',
           'tutorial',
+          'inventory',
           'createdAt',
           'updatedAt'
         ])
@@ -316,6 +326,7 @@ service cloud.firestore {
         && (!('expeditionTotalOrders' in data) || (data.expeditionTotalOrders is int && data.expeditionTotalOrders >= 0 && data.expeditionTotalOrders <= 1000000))
         && (!('expedition' in data) || isValidExpedition(data.expedition))
         && (!('tutorial' in data) || data.tutorial == null || isValidTutorial(data.tutorial))
+        && (!('inventory' in data) || isValidInventory(data.inventory))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -562,10 +573,23 @@ service cloud.firestore {
             && (!('walletCurrency' in changedKeys()) || isValidWalletCurrency(incoming().walletCurrency))
             && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
           )
+          // Action: Buy item at Warung (wallet deduction + stack added to Tas)
+          || (
+            changedKeys().hasOnly(['inventory', 'walletCurrency', 'walletAmount', 'updatedAt'])
+            && isValidInventory(incoming().inventory)
+            && (!('walletCurrency' in changedKeys()) || isValidWalletCurrency(incoming().walletCurrency))
+            && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
+          )
+          // Action: Consume item from Tas (stack decrement + status update)
+          || (
+            changedKeys().hasOnly(['inventory', 'status', 'updatedAt'])
+            && isValidInventory(incoming().inventory)
+            && isValidStatus(incoming().status)
+          )
           // Action: Safe per-field cloud + local backfill merge on login
           || (
             isValidUserData(incoming())
-            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'updatedAt'])
+            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'inventory', 'updatedAt'])
           )
         );
 

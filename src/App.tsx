@@ -101,9 +101,15 @@ import {
   type TutorialState,
   type TutorialStepId,
 } from './data/tutorial';
+import {
+  SHOP_ITEM_BY_ID,
+  type PlayerInventory,
+  type ShopItemId,
+} from './data/shop';
 import { auth } from './firebase';
 import {
   buyExpeditionVehicleInCloud,
+  buyShopItemInCloud,
   cancelExpeditionInCloud,
   claimDiplomaInCloud,
   claimJobShiftInCloud,
@@ -137,6 +143,7 @@ import {
   syncHouseToCloud,
   syncPublicHouseToCloud,
   syncStampToCloud,
+  useInventoryItemInCloud,
   type PublicHouse,
 } from './utils/cloudPlayerService';
 import {
@@ -208,6 +215,7 @@ export default function App() {
   const [education, setEducation] = useState<EducationState>(DEFAULT_EDUCATION_STATE);
   const [titleVisibility, setTitleVisibility] = useState<TitleVisibility>(DEFAULT_TITLE_VISIBILITY);
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>(DEFAULT_PLAYER_STATUS);
+  const [inventory, setInventory] = useState<PlayerInventory>({});
   const [focusStatusTrigger, setFocusStatusTrigger] = useState(0);
   const [expeditionVehicle, setExpeditionVehicle] = useState<ExpeditionVehicleId | null>(null);
   const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
@@ -316,6 +324,7 @@ export default function App() {
         setEducation(DEFAULT_EDUCATION_STATE);
         setTitleVisibility(DEFAULT_TITLE_VISIBILITY);
         setPlayerStatus(DEFAULT_PLAYER_STATUS);
+        setInventory({});
         setFocusStatusTrigger(0);
         setExpeditionVehicle(null);
         setExpeditionTotalOrders(0);
@@ -399,6 +408,7 @@ export default function App() {
           setEducation(finalState.education);
           setTitleVisibility(finalState.titleVisibility);
           setPlayerStatus(finalState.status);
+          setInventory(finalState.inventory);
           setExpeditionVehicle(finalState.expedition.vehicle);
           setExpeditionTotalOrders(finalState.expedition.totalOrders);
           setActiveExpedition(finalState.expedition.activeTrip);
@@ -506,6 +516,7 @@ export default function App() {
               setEducation(migrated.state.education);
               setTitleVisibility(migrated.state.titleVisibility);
               setPlayerStatus(migrated.state.status);
+              setInventory(migrated.state.inventory);
               setExpeditionVehicle(migrated.state.expedition.vehicle);
               setExpeditionTotalOrders(migrated.state.expedition.totalOrders);
               setActiveExpedition(migrated.state.expedition.activeTrip);
@@ -681,6 +692,7 @@ export default function App() {
             setEducation(existing.education);
             setTitleVisibility(existing.titleVisibility);
             setPlayerStatus(existing.status);
+            setInventory(existing.inventory);
             setExpeditionVehicle(existing.expedition.vehicle);
             setExpeditionTotalOrders(existing.expedition.totalOrders);
             setActiveExpedition(existing.expedition.activeTrip);
@@ -717,6 +729,7 @@ export default function App() {
         setEducation(result.state.education);
         setTitleVisibility(result.state.titleVisibility);
         setPlayerStatus(result.state.status);
+        setInventory(result.state.inventory);
         saveLocalTutorialState(authUser.uid, ktpCompletedTut);
         setTutorialState(ktpCompletedTut);
         return { ok: true };
@@ -1759,6 +1772,96 @@ export default function App() {
     [authUser, ktp, playerHouse, completeTutorialStep],
   );
 
+  const handleBuyShopItem = useCallback(
+    async (itemId: ShopItemId): Promise<boolean> => {
+      if (!authUser || !ktp) {
+        setIsProfileOpen(false);
+        setIsOnboardingOpen(true);
+        return false;
+      }
+      try {
+        const res = await buyShopItemInCloud(authUser.uid, itemId, ktp.countryCode);
+        if (!res.ok) {
+          if (res.reason === 'insufficient_funds') {
+            const cur =
+              res.walletCurrency || walletCurrency || getCountryCurrencyCode(ktp.countryCode);
+            setNotice(`Saldo kurang ${formatWalletAmount(res.shortage ?? 0, cur)}.`);
+          } else if (res.reason === 'stack_full') {
+            setNotice('Tas penuh untuk barang ini.');
+          } else {
+            setNotice('Buat KTP dulu sebelum berbelanja di Warung.');
+          }
+          return false;
+        }
+        setInventory(res.inventory);
+        setWalletCurrency(res.walletCurrency);
+        setWalletAmount(res.walletAmount);
+        setNotice(`${SHOP_ITEM_BY_ID[itemId].name} masuk Tas!`);
+        return true;
+      } catch (err) {
+        let detail = err instanceof Error ? err.message : '';
+        try {
+          const parsed = JSON.parse(detail) as { error?: string };
+          if (parsed?.error) detail = parsed.error;
+        } catch {
+          // keep original message
+        }
+        setNotice(
+          detail
+            ? `Gagal membeli barang: ${detail}`
+            : 'Gagal membeli barang. Periksa koneksi internetmu.',
+        );
+        return false;
+      }
+    },
+    [authUser, ktp, walletCurrency],
+  );
+
+  const handleUseInventoryItem = useCallback(
+    async (itemId: ShopItemId): Promise<boolean> => {
+      if (!authUser || !ktp) {
+        setIsProfileOpen(false);
+        setIsOnboardingOpen(true);
+        return false;
+      }
+      try {
+        const res = await useInventoryItemInCloud(authUser.uid, itemId);
+        if (!res.ok) {
+          if (res.inventory) setInventory(res.inventory);
+          if (res.status) setPlayerStatus(res.status);
+          if (res.reason === 'energy_full') {
+            setNotice('Energi penuh, barang tidak dipakai.');
+          } else if (res.reason === 'out_of_stock') {
+            setNotice('Barang di Tas sudah habis.');
+          } else {
+            setNotice('Buat KTP dulu sebelum memakai barang.');
+          }
+          return false;
+        }
+        setInventory(res.inventory);
+        setPlayerStatus(res.status);
+        const def = SHOP_ITEM_BY_ID[itemId];
+        setNotice(`${def.name} dipakai! ${def.effectSummary}.`);
+        return true;
+      } catch (err) {
+        let detail = err instanceof Error ? err.message : '';
+        try {
+          const parsed = JSON.parse(detail) as { error?: string };
+          if (parsed?.error) detail = parsed.error;
+        } catch {
+          // keep original message
+        }
+        setNotice(
+          detail
+            ? `Gagal memakai barang: ${detail}`
+            : 'Gagal memakai barang. Periksa koneksi internetmu.',
+        );
+        return false;
+      }
+    },
+    [authUser, ktp],
+  );
+
   const handleBuyExpeditionVehicle = useCallback(
     async (vehicleId: ExpeditionVehicleId) => {
       if (!authUser || !ktp) return;
@@ -2268,9 +2371,12 @@ export default function App() {
         activeSubMenu={lastProfileSubMenu}
         visibleTitlesSummary={visibleTitlesSummary}
         playerStatus={playerStatus}
+        inventory={inventory}
         hasHouse={Boolean(playerHouse)}
         focusStatusTrigger={focusStatusTrigger}
         onPerformStatusAction={handlePerformStatusAction}
+        onBuyShopItem={handleBuyShopItem}
+        onUseInventoryItem={handleUseInventoryItem}
         onRequestKtp={() => {
           setIsProfileOpen(false);
           setIsOnboardingOpen(true);

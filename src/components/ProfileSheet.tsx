@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  Backpack,
   BookOpen,
   Briefcase,
   Compass,
@@ -17,7 +18,9 @@ import {
   Share2,
   Sparkles,
   Stamp,
+  Store,
   Trophy,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react';
@@ -35,6 +38,13 @@ import {
   type PlayerStatus,
   type StatusActionId,
 } from '../data/status';
+import {
+  getShopItemPriceLocal,
+  getTotalInventoryCount,
+  SHOP_ITEMS,
+  type PlayerInventory,
+  type ShopItemId,
+} from '../data/shop';
 import {
   formatStampDate,
   XP_PER_LEVEL,
@@ -57,9 +67,12 @@ interface ProfileSheetProps {
   activeSubMenu?: 'kerja' | 'gajiku' | 'belajar' | 'gelar' | null;
   visibleTitlesSummary?: string | null;
   playerStatus?: PlayerStatus;
+  inventory?: PlayerInventory;
   hasHouse?: boolean;
   focusStatusTrigger?: number;
   onPerformStatusAction?: (actionId: StatusActionId) => Promise<void>;
+  onBuyShopItem?: (itemId: ShopItemId) => Promise<boolean>;
+  onUseInventoryItem?: (itemId: ShopItemId) => Promise<boolean>;
   onRequestKtp?: () => void;
   onClose: () => void;
   onSelectCountry: (country: Country) => void;
@@ -83,9 +96,12 @@ export function ProfileSheet({
   activeSubMenu = null,
   visibleTitlesSummary = null,
   playerStatus = DEFAULT_PLAYER_STATUS,
+  inventory = {},
   hasHouse = false,
   focusStatusTrigger = 0,
   onPerformStatusAction,
+  onBuyShopItem,
+  onUseInventoryItem,
   onRequestKtp,
   onClose,
   onSelectCountry,
@@ -99,8 +115,12 @@ export function ProfileSheet({
   onLogout,
 }: ProfileSheetProps) {
   const [avatarFailed, setAvatarFailed] = useState(false);
+  const [activeProfileTab, setActiveProfileTab] = useState<'status' | 'tas' | 'warung'>('status');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pendingActionId, setPendingActionId] = useState<StatusActionId | null>(null);
+  const [buyingItemId, setBuyingItemId] = useState<ShopItemId | null>(null);
+  const [usingItemId, setUsingItemId] = useState<ShopItemId | null>(null);
+  const [shopConfirmMsg, setShopConfirmMsg] = useState<string | null>(null);
   const actionLockRef = useRef(false);
   const statusSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -123,7 +143,14 @@ export function ProfileSheet({
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) {
+      setShopConfirmMsg(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!isOpen || focusStatusTrigger <= 0) return;
+    setActiveProfileTab('status');
     const id = window.setTimeout(() => {
       statusSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 80);
@@ -253,8 +280,350 @@ export function ProfileSheet({
           </div>
         </div>
 
-        {/* Scrollable body: Status directly beneath identity header, then KTP, XP, menu & stamps */}
+        {/* Tabs: Status, Tas, Warung */}
+        <div className="px-4 pb-2.5 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Menu Diri"
+            className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-100/90 border border-slate-200/70"
+          >
+            {(() => {
+              const totalBagItems = getTotalInventoryCount(inventory);
+              const tabs: Array<{
+                id: 'status' | 'tas' | 'warung';
+                label: string;
+                icon: typeof Zap;
+                badge?: number;
+              }> = [
+                { id: 'status', label: 'Status', icon: Zap },
+                { id: 'tas', label: 'Tas', icon: Backpack, badge: totalBagItems },
+                { id: 'warung', label: 'Warung', icon: Store },
+              ];
+              return tabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeProfileTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setActiveProfileTab(tab.id);
+                      if (tab.id !== 'warung') setShopConfirmMsg(null);
+                    }}
+                    className={`h-9 rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      active
+                        ? 'bg-white text-teal-800 shadow-[0_2px_8px_rgba(15,23,42,0.08)] border border-slate-200/70'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                    {typeof tab.badge === 'number' && tab.badge > 0 && (
+                      <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-teal-600 text-white text-[10px] font-black leading-none inline-flex items-center justify-center tabular-nums">
+                        {tab.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              });
+            })()}
+          </div>
+        </div>
+
+        {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto overscroll-contain pb-safe">
+          {activeProfileTab === 'tas' && (() => {
+            const ownedItems = SHOP_ITEMS.filter((item) => (inventory[item.id] ?? 0) > 0);
+            const isEnergyFull = energyValue >= 100;
+            const handleUseClick = async (itemId: ShopItemId) => {
+              if (!ktp) {
+                onRequestKtp?.();
+                return;
+              }
+              if (!onUseInventoryItem || usingItemId || isEnergyFull) return;
+              setUsingItemId(itemId);
+              try {
+                await onUseInventoryItem(itemId);
+              } finally {
+                setUsingItemId(null);
+              }
+            };
+            return (
+              <div className="px-4 pb-5 space-y-3">
+                {/* Compact Energy summary */}
+                <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Zap className="w-4 h-4 fill-current" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold text-slate-500">Energi Saat Ini</p>
+                      <p className="text-[14px] font-black text-slate-900 tabular-nums">
+                        {energyValue}/100 · {mood.label}
+                      </p>
+                    </div>
+                  </div>
+                  {isEnergyFull && (
+                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[10.5px] font-extrabold shrink-0">
+                      Energi penuh
+                    </span>
+                  )}
+                </div>
+
+                {!ktp ? (
+                  <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-center">
+                    <p className="text-[13px] font-extrabold text-slate-900">
+                      Buat KTP dulu untuk memakai Tas
+                    </p>
+                    {onRequestKtp && (
+                      <button
+                        type="button"
+                        onClick={onRequestKtp}
+                        className="mt-3 h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[12px] font-bold cursor-pointer"
+                      >
+                        Urus KTP Sekarang
+                      </button>
+                    )}
+                  </div>
+                ) : ownedItems.length === 0 ? (
+                  <div className="py-10 px-4 text-center rounded-2xl bg-slate-50/80 border border-slate-200/70">
+                    <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-200/70 text-slate-500 flex items-center justify-center mb-3">
+                      <Backpack className="w-6 h-6" />
+                    </div>
+                    <p className="text-[14px] font-extrabold text-slate-800">Tas masih kosong</p>
+                    <p className="mt-1 text-[12px] text-slate-500">
+                      Beli minuman atau makanan di tab Warung untuk disimpan di sini.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveProfileTab('warung')}
+                      className="mt-4 inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[12px] font-bold cursor-pointer"
+                    >
+                      <Store className="w-3.5 h-3.5" />
+                      Buka Warung
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {ownedItems.map((item) => {
+                      const qty = inventory[item.id] ?? 0;
+                      const isUsing = usingItemId === item.id;
+                      const isDisabled = isEnergyFull || usingItemId !== null;
+                      return (
+                        <div
+                          key={item.id}
+                          className="rounded-2xl bg-white border border-slate-200/90 p-3 flex items-center justify-between gap-3 shadow-[0_2px_8px_rgba(15,23,42,0.04)]"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200/70 flex items-center justify-center text-[24px] shrink-0">
+                              {item.emoji}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[13.5px] font-extrabold text-slate-900 truncate">
+                                  {item.name}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10.5px] font-black tabular-nums shrink-0">
+                                  ×{qty}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] font-bold text-emerald-700">
+                                {item.effectSummary}
+                              </p>
+                              {isEnergyFull && (
+                                <p className="mt-0.5 text-[10.5px] font-semibold text-amber-700">
+                                  Energi penuh
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isDisabled}
+                            onClick={() => handleUseClick(item.id)}
+                            className={`h-9 px-3.5 rounded-xl text-[12px] font-extrabold shrink-0 inline-flex items-center justify-center gap-1.5 transition-colors ${
+                              isDisabled
+                                ? 'bg-slate-200/80 text-slate-500 cursor-not-allowed'
+                                : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer active:scale-[0.98]'
+                            }`}
+                          >
+                            {isUsing ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : isEnergyFull ? (
+                              'Penuh'
+                            ) : (
+                              'Pakai'
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {activeProfileTab === 'warung' && (() => {
+            const effectiveCurrency = (walletCurrency || 'USD').toUpperCase();
+            const citizenCountry = ktp
+              ? ALL_COUNTRIES.find((c) => c.code === ktp.countryCode)
+              : null;
+            const handleBuyClick = async (itemId: ShopItemId) => {
+              if (!ktp) {
+                onRequestKtp?.();
+                return;
+              }
+              if (!onBuyShopItem || buyingItemId) return;
+              setBuyingItemId(itemId);
+              setShopConfirmMsg(null);
+              try {
+                const ok = await onBuyShopItem(itemId);
+                if (ok) {
+                  const bought = SHOP_ITEMS.find((i) => i.id === itemId);
+                  setShopConfirmMsg(`${bought?.name ?? 'Barang'} masuk Tas!`);
+                }
+              } finally {
+                setBuyingItemId(null);
+              }
+            };
+            return (
+              <div className="px-4 pb-5 space-y-3">
+                {/* Wallet header */}
+                <div className="rounded-2xl bg-gradient-to-br from-emerald-50 via-teal-50 to-sky-50 border border-emerald-200/80 p-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                      <Wallet className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-700">
+                        Dompet {citizenCountry?.name ?? ktp?.countryCode ?? ''}
+                      </p>
+                      <p className="text-[15px] font-black text-emerald-950 tabular-nums truncate">
+                        {formatWalletAmount(walletAmount, effectiveCurrency)}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-500 text-right shrink-0">
+                    Bayar dari Dompet
+                    <br />
+                    bukan Gold/Diamond
+                  </span>
+                </div>
+
+                {shopConfirmMsg && (
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] font-bold text-emerald-900">
+                    <span>{shopConfirmMsg}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveProfileTab('tas')}
+                      className="text-teal-700 hover:text-teal-900 underline shrink-0 cursor-pointer"
+                    >
+                      Lihat Tas
+                    </button>
+                  </div>
+                )}
+
+                {!ktp ? (
+                  <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-center">
+                    <p className="text-[13px] font-extrabold text-slate-900">
+                      Buat KTP dulu untuk belanja di Warung
+                    </p>
+                    {onRequestKtp && (
+                      <button
+                        type="button"
+                        onClick={onRequestKtp}
+                        className="mt-3 h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[12px] font-bold cursor-pointer"
+                      >
+                        Urus KTP Sekarang
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {SHOP_ITEMS.map((item) => {
+                      const priceLocal = getShopItemPriceLocal(item.id, effectiveCurrency);
+                      const canAfford = walletAmount >= priceLocal;
+                      const shortage = Math.max(0, priceLocal - walletAmount);
+                      const ownedQty = inventory[item.id] ?? 0;
+                      const isBuying = buyingItemId === item.id;
+                      const isDisabled = !canAfford || buyingItemId !== null;
+                      return (
+                        <div
+                          key={item.id}
+                          className="rounded-2xl bg-white border border-slate-200/90 p-3 flex flex-col gap-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.04)]"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div className="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200/70 flex items-center justify-center text-[24px] shrink-0">
+                                {item.emoji}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <h3 className="text-[13.5px] font-extrabold text-slate-900">
+                                    {item.name}
+                                  </h3>
+                                  {ownedQty > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold tabular-nums">
+                                      Di Tas: {ownedQty}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="mt-0.5 text-[11px] font-bold text-emerald-700">
+                                  {item.effectSummary}
+                                </p>
+                                <p className="mt-0.5 text-[10.5px] text-slate-500 leading-snug">
+                                  {item.description}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-black text-slate-900 tabular-nums">
+                                {formatWalletAmount(priceLocal, effectiveCurrency)}
+                              </p>
+                              {!canAfford && (
+                                <p className="text-[10.5px] font-bold text-rose-600 tabular-nums">
+                                  Saldo kurang {formatWalletAmount(shortage, effectiveCurrency)}
+                                </p>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={isDisabled}
+                              onClick={() => handleBuyClick(item.id)}
+                              className={`h-9 px-4 rounded-xl text-[12px] font-extrabold shrink-0 inline-flex items-center justify-center gap-1.5 transition-colors ${
+                                isDisabled
+                                  ? 'bg-slate-200/80 text-slate-500 cursor-not-allowed'
+                                  : 'bg-teal-600 hover:bg-teal-700 text-white shadow-sm cursor-pointer active:scale-[0.98]'
+                              }`}
+                            >
+                              {isBuying ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : canAfford ? (
+                                'Beli'
+                              ) : (
+                                'Saldo kurang'
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {activeProfileTab === 'status' && (
+          <>
           {/* Status Card */}
           <div ref={statusSectionRef} className="px-4 pt-1 pb-3 space-y-2.5 scroll-mt-2">
             {!ktp ? (
@@ -705,6 +1074,8 @@ export function ProfileSheet({
             </div>
           )}
           </div>
+          </>
+          )}
         </div>
       </div>
     </div>

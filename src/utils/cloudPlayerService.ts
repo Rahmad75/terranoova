@@ -90,6 +90,14 @@ import {
   sanitizeTutorialState,
   type TutorialState,
 } from '../data/tutorial';
+import {
+  getShopItemPriceLocal,
+  MAX_ITEM_STACK,
+  sanitizeInventory,
+  SHOP_ITEM_BY_ID,
+  type PlayerInventory,
+  type ShopItemId,
+} from '../data/shop';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -202,6 +210,7 @@ export interface CloudUserDoc {
   expeditionTotalOrders?: number;
   expedition?: CloudExpeditionDoc | ActiveExpedition | null;
   tutorial?: TutorialState | null;
+  inventory?: PlayerInventory;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -231,6 +240,7 @@ export interface HydratedPlayerState {
   statusNeedsInit?: boolean;
   expedition: ExpeditionPlayerState;
   tutorial: TutorialState | null;
+  inventory: PlayerInventory;
   houseTimerCompleted?: boolean;
 }
 
@@ -546,6 +556,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       activeTrip: activeExpedition,
     },
     tutorial: sanitizeTutorialState(docData.tutorial),
+    inventory: sanitizeInventory(docData.inventory),
     houseTimerCompleted,
   };
 }
@@ -853,6 +864,7 @@ export async function createCloudProfileWithUsername(params: {
           almamater: null,
           titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
           status: initialStatus,
+          inventory: {},
           ...(initialTutorial ? { tutorial: sanitizeTutorialState(initialTutorial) } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -902,6 +914,7 @@ export async function createCloudProfileWithUsername(params: {
           activeTrip: null,
         },
         tutorial: initialTutorial ? sanitizeTutorialState(initialTutorial) : null,
+        inventory: {},
       },
     };
   } catch (error) {
@@ -1484,6 +1497,7 @@ export function mergeCloudAndLocalState(
       statusNeedsInit: cloudState.statusNeedsInit,
       expedition: cloudState.expedition,
       tutorial: cloudState.tutorial,
+      inventory: cloudState.inventory,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -2788,6 +2802,173 @@ export async function claimTutorialRewardInCloud(
         walletCurrency,
         walletAmount: nextWallet,
         rewardAdded,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export type BuyShopItemResult =
+  | {
+      ok: true;
+      inventory: PlayerInventory;
+      walletCurrency: string;
+      walletAmount: number;
+      pricePaid: number;
+      itemId: ShopItemId;
+    }
+  | {
+      ok: false;
+      reason: 'insufficient_funds' | 'stack_full' | 'no_profile';
+      walletCurrency?: string;
+      walletAmount?: number;
+      requiredCost?: number;
+      shortage?: number;
+    };
+
+export async function buyShopItemInCloud(
+  uid: string,
+  itemId: ShopItemId,
+  ktpCountryCode: string,
+): Promise<BuyShopItemResult> {
+  const userRef = doc(db, 'users', uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: 'no_profile' as const };
+      }
+      const data = snap.data() as CloudUserDoc;
+      const walletCurrency = sanitizeWalletCurrency(
+        data.walletCurrency,
+        data.citizenshipCode || ktpCountryCode,
+      );
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, data.walletAmount)
+          : 0;
+      const price = getShopItemPriceLocal(itemId, walletCurrency);
+      if (currentWallet < price) {
+        return {
+          ok: false as const,
+          reason: 'insufficient_funds' as const,
+          walletCurrency,
+          walletAmount: currentWallet,
+          requiredCost: price,
+          shortage: Math.max(0, Math.round(price - currentWallet)),
+        };
+      }
+      const currentInventory = sanitizeInventory(data.inventory);
+      const currentQty = currentInventory[itemId] ?? 0;
+      if (currentQty >= MAX_ITEM_STACK) {
+        return { ok: false as const, reason: 'stack_full' as const };
+      }
+      const nextInventory: PlayerInventory = {
+        ...currentInventory,
+        [itemId]: Math.min(MAX_ITEM_STACK, currentQty + 1),
+      };
+      const nextWallet = clamp(Math.round(currentWallet - price), 0, 1000000000000);
+      tx.set(
+        userRef,
+        {
+          inventory: nextInventory,
+          walletCurrency,
+          walletAmount: nextWallet,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return {
+        ok: true as const,
+        inventory: nextInventory,
+        walletCurrency,
+        walletAmount: nextWallet,
+        pricePaid: price,
+        itemId,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export type UseInventoryItemResult =
+  | {
+      ok: true;
+      inventory: PlayerInventory;
+      status: PlayerStatus;
+      itemId: ShopItemId;
+    }
+  | {
+      ok: false;
+      reason: 'out_of_stock' | 'energy_full' | 'no_profile';
+      inventory?: PlayerInventory;
+      status?: PlayerStatus;
+    };
+
+export async function useInventoryItemInCloud(
+  uid: string,
+  itemId: ShopItemId,
+): Promise<UseInventoryItemResult> {
+  const userRef = doc(db, 'users', uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: 'no_profile' as const };
+      }
+      const data = snap.data() as CloudUserDoc;
+      const nowMs = Date.now();
+      const parsedStatus = sanitizePlayerStatus(data.status, nowMs);
+      const decayedStatus = applyStatusDecay(parsedStatus.status, nowMs).status;
+      const currentInventory = sanitizeInventory(data.inventory);
+      const currentQty = currentInventory[itemId] ?? 0;
+      if (currentQty <= 0) {
+        return {
+          ok: false as const,
+          reason: 'out_of_stock' as const,
+          inventory: currentInventory,
+          status: decayedStatus,
+        };
+      }
+      if (Math.round(decayedStatus.energy) >= 100) {
+        return {
+          ok: false as const,
+          reason: 'energy_full' as const,
+          inventory: currentInventory,
+          status: decayedStatus,
+        };
+      }
+      const def = SHOP_ITEM_BY_ID[itemId];
+      const nextStatus: PlayerStatus = {
+        energy: clampStatusValue(decayedStatus.energy + def.energyGain),
+        health: clampStatusValue(decayedStatus.health + def.healthGain),
+        social: clampStatusValue(decayedStatus.social + def.socialGain),
+        lastAt: nowMs,
+        cooldowns: decayedStatus.cooldowns,
+      };
+      const nextInventory: PlayerInventory = { ...currentInventory };
+      const nextQty = currentQty - 1;
+      if (nextQty > 0) {
+        nextInventory[itemId] = nextQty;
+      } else {
+        delete nextInventory[itemId];
+      }
+      tx.set(
+        userRef,
+        {
+          inventory: nextInventory,
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      return {
+        ok: true as const,
+        inventory: nextInventory,
+        status: nextStatus,
+        itemId,
       };
     });
   } catch (error) {
