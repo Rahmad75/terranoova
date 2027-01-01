@@ -196,6 +196,10 @@ export default function App() {
   const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
   const [activeExpedition, setActiveExpedition] = useState<ActiveExpedition | null>(null);
   const [isFollowingTruck, setIsFollowingTruck] = useState(false);
+  const [tripSpeed, setTripSpeed] = useState<1 | 2 | 4>(1);
+  const handleCycleTripSpeed = useCallback(() => {
+    setTripSpeed((prev) => (prev === 1 ? 2 : prev === 2 ? 4 : 1));
+  }, []);
   const [expeditionBoardWindow, setExpeditionBoardWindow] = useState<number>(() =>
     getBoardWindowIndex(Date.now()),
   );
@@ -1817,6 +1821,7 @@ export default function App() {
         onMapReady={handleMapReady}
         expeditionTrip={activeExpedition}
         isFollowingTruck={isFollowingTruck}
+        tripSpeed={tripSpeed}
         onAutoUnfollowTruck={() => setIsFollowingTruck(false)}
         onMapInteract={() => {
           if (notice) setNotice(null);
@@ -1847,7 +1852,11 @@ export default function App() {
       {notice && (
         <div
           role={notice.startsWith('Gagal') ? 'alert' : 'status'}
-          className={`fixed bottom-32 left-1/2 -translate-x-1/2 z-[70] max-w-[92vw] px-4 py-2.5 rounded-2xl text-white text-[12px] font-semibold shadow-lg backdrop-blur-sm animate-fade-in pointer-events-none break-words text-center ${
+          className={`fixed left-1/2 -translate-x-1/2 z-[70] max-w-[92vw] px-4 py-2.5 rounded-2xl text-white text-[12px] font-semibold shadow-lg backdrop-blur-sm animate-fade-in pointer-events-none break-words text-center ${
+            activeExpedition
+              ? 'bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+204px)]'
+              : 'bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+134px)]'
+          } ${
             notice.startsWith('Gagal')
               ? 'bg-rose-600/95'
               : 'bg-slate-900/88 whitespace-nowrap truncate'
@@ -2028,6 +2037,8 @@ export default function App() {
             walletCurrency={effectiveWalletCurrency}
             availableOrderCount={availableExpeditionOrderCount}
             isFollowing={isFollowingTruck}
+            speedMultiplier={tripSpeed}
+            onCycleSpeed={handleCycleTripSpeed}
             onOpenOrderBoard={handleOpenExpedition}
             onToggleFollow={() => setIsFollowingTruck((prev) => !prev)}
             onComplete={handleCompleteExpedition}

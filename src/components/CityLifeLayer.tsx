@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
 import type * as maplibregl from 'maplibre-gl';
 import type { Country } from '../data/countries';
-import { INDONESIAN_NPC_PHRASES, isLeftHandTraffic } from '../data/cityLifeData';
+import { INDONESIAN_NPC_PHRASES } from '../data/cityLifeData';
 import {
   createAllNpcSprites,
   createAllTreeSpriteData,
   createAllVehicleSprites,
+  createRoadMarkingSpriteData,
   NPC_VARIANT_COUNT,
 } from '../utils/citySprites';
 import type { PlayerHouseScene } from '../utils/houseGeometry';
@@ -19,17 +20,22 @@ const MAX_BUILDING_POLYS = 2500;
 const MAX_ACTIVE_BUBBLES = 2;
 
 // Real-world dimensions & zoom rules
-const VEHICLE_LANE_OFFSET_M = 1.4;
+const VEHICLE_LANE_OFFSET_MAJOR_M = 2.35;
+const VEHICLE_LANE_OFFSET_CITY_M = 1.85;
 const NPC_LOGICAL_HEIGHT_PX = 46; // 92px canvas at pixelRatio: 2
 const TREE_GRID_LAT_STEP = 26 / 110540; // ~26m deterministic world grid
+const MAX_MARKING_INTERSECTIONS = 16;
 
 // Zoom visibility thresholds
 const MIN_TREE_ZOOM = 15;
 const MIN_VEHICLE_ZOOM = 15.5;
 const MIN_NPC_ZOOM = 15.8;
+const MIN_MARKING_ZOOM = 16.2;
 const SCAN_MIN_ZOOM = 14.8;
 
 // MapLibre source & layer IDs
+const MARKING_SOURCE_ID = 'terranoova-road-markings-source';
+const MARKING_LAYER_ID = 'terranoova-road-markings-layer';
 const VEHICLE_SOURCE_ID = 'terranoova-vehicles-source';
 const VEHICLE_LAYER_ID = 'terranoova-vehicles-layer';
 const TREE_SOURCE_ID = 'terranoova-trees-source';
@@ -39,11 +45,21 @@ const NPC_LAYER_ID = 'terranoova-npcs-layer';
 
 type LngLat = [number, number];
 
+interface RoadMarkingEntity {
+  lng: number;
+  lat: number;
+  bearingDeg: number;
+  sprite: 'terranoova-zebra-cross' | 'terranoova-lane-arrow';
+  scaleFactor: number;
+}
+
 interface RoadSegment {
   coords: LngLat[];
   cumDist: number[];
   totalDist: number;
+  roadClass: string;
   isMajor: boolean;
+  isIntersectionMajor: boolean;
   isSidewalkFriendly: boolean;
   roadHalfWidthM: number;
   midCoord: LngLat;
@@ -283,14 +299,15 @@ function getRoadHalfWidthMeters(cls: string): number {
   switch (cls) {
     case 'motorway':
     case 'trunk':
-      return 7.0;
+      return 7.6;
     case 'primary':
-      return 5.5;
+      return 7.1;
     case 'secondary':
-      return 4.6;
+      return 6.8;
     case 'tertiary':
-      return 3.8;
+      return 5.4;
     case 'residential':
+      return 4.9;
     case 'minor':
     case 'unclassified':
       return 2.9;
@@ -304,6 +321,15 @@ function getRoadHalfWidthMeters(cls: string): number {
     default:
       return 2.8;
   }
+}
+
+function getVehicleLaneOffsetMeters(seg?: RoadSegment | null): number {
+  if (!seg) return -VEHICLE_LANE_OFFSET_MAJOR_M;
+  const cls = seg.roadClass;
+  const isWideMajor =
+    cls === 'motorway' || cls === 'trunk' || cls === 'primary' || cls === 'secondary';
+  // Always travel slightly to the left of the dashed centerline (opposite directions pass on opposite sides)
+  return -(isWideMajor ? VEHICLE_LANE_OFFSET_MAJOR_M : VEHICLE_LANE_OFFSET_CITY_M);
 }
 
 function sampleSegmentAtDist(
@@ -516,6 +542,8 @@ export function CityLifeLayer({
 
     let npcs: NpcEntity[] = [];
     let vehicles: VehicleEntity[] = [];
+    let roadMarkings: RoadMarkingEntity[] = [];
+    let lastMarkingSignature = '';
     let activeBubbles: ActiveBubble[] = [];
     let nextBubbleSpawnAt = performance.now() + 1800;
     let phraseCursor = 0;
@@ -597,8 +625,26 @@ export function CityLifeLayer({
         }
       }
 
+      // Register subtle road marking sprites (zebra crosswalk & lane arrow, pixelRatio: 2)
+      for (const s of createRoadMarkingSpriteData()) {
+        if (!map.hasImage(s.id)) {
+          try {
+            map.addImage(s.id, { width: s.width, height: s.height, data: s.data }, { pixelRatio: 2 });
+          } catch {
+            // ignore duplicate race
+          }
+        }
+      }
+
       const emptyFc = { type: 'FeatureCollection' as const, features: [] };
 
+      if (!map.getSource(MARKING_SOURCE_ID)) {
+        try {
+          map.addSource(MARKING_SOURCE_ID, { type: 'geojson', data: emptyFc });
+        } catch {
+          return;
+        }
+      }
       if (!map.getSource(VEHICLE_SOURCE_ID)) {
         try {
           map.addSource(VEHICLE_SOURCE_ID, { type: 'geojson', data: emptyFc });
@@ -624,7 +670,55 @@ export function CityLifeLayer({
       const layers = map.getStyle().layers ?? [];
       const beforeBuildingId = findBeforeBuildingLayerId(map);
 
-      // 1. Vehicles strictly above asphalt roads & below street labels / 3D buildings
+      // 0. Subtle zebra crosswalks & directional arrows at major intersections (above asphalt, below vehicles)
+      if (!map.getLayer(MARKING_LAYER_ID)) {
+        const centerlineIdx = layers.findIndex((l) => l.id === 'terranoova-road-centerline');
+        const beforeMarkingId =
+          centerlineIdx !== -1 && centerlineIdx + 1 < layers.length
+            ? layers[centerlineIdx + 1].id
+            : beforeBuildingId;
+        try {
+          map.addLayer(
+            {
+              id: MARKING_LAYER_ID,
+              type: 'symbol',
+              source: MARKING_SOURCE_ID,
+              minzoom: MIN_MARKING_ZOOM - 0.2,
+              layout: {
+                'icon-image': ['get', 'sprite'],
+                'icon-rotate': ['get', 'bearing'],
+                'icon-rotation-alignment': 'map',
+                'icon-pitch-alignment': 'map',
+                'icon-anchor': 'center',
+                'icon-allow-overlap': true,
+                'icon-ignore-placement': true,
+                'icon-size': [
+                  'interpolate',
+                  ['exponential', 2],
+                  ['zoom'],
+                  16, ['*', ['get', 'scaleFactor'], 0.24],
+                  18, ['*', ['get', 'scaleFactor'], 0.62],
+                  20, ['*', ['get', 'scaleFactor'], 1.28],
+                ],
+              },
+              paint: {
+                'icon-opacity': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  MIN_MARKING_ZOOM - 0.2, 0,
+                  MIN_MARKING_ZOOM + 0.3, 0.88,
+                ],
+              },
+            },
+            beforeMarkingId,
+          );
+        } catch {
+          // ignore if style mid-reload
+        }
+      }
+
+      // 1. Vehicles strictly above asphalt roads & markings, below street labels / 3D buildings
       if (!map.getLayer(VEHICLE_LAYER_ID)) {
         const centerlineIdx = layers.findIndex((l) => l.id === 'terranoova-road-centerline');
         const beforeVehicleId =
@@ -758,15 +852,40 @@ export function CityLifeLayer({
         }
       }
 
-      // Enforce clean painter's order on style updates: vehicles -> trees -> NPCs -> 3D buildings
+      // Enforce clean painter's order on style updates: markings -> vehicles -> trees -> NPCs -> 3D buildings
       if (beforeBuildingId) {
         try {
+          if (map.getLayer(MARKING_LAYER_ID)) map.moveLayer(MARKING_LAYER_ID, beforeBuildingId);
+          if (map.getLayer(VEHICLE_LAYER_ID)) map.moveLayer(VEHICLE_LAYER_ID, beforeBuildingId);
           if (map.getLayer(TREE_LAYER_ID)) map.moveLayer(TREE_LAYER_ID, beforeBuildingId);
           if (map.getLayer(NPC_LAYER_ID)) map.moveLayer(NPC_LAYER_ID, beforeBuildingId);
         } catch {
           // ignore if style mid-reload
         }
       }
+    };
+
+    const syncMarkingsGeoJSON = (force = false) => {
+      const source = map.getSource(MARKING_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+      if (!source) return;
+      const sig = `${roadMarkings.length}:${roadMarkings
+        .slice(0, 8)
+        .map((m) => `${m.lng.toFixed(5)},${m.lat.toFixed(5)}`)
+        .join('|')}`;
+      if (!force && sig === lastMarkingSignature) return;
+      lastMarkingSignature = sig;
+      source.setData({
+        type: 'FeatureCollection',
+        features: roadMarkings.map((m) => ({
+          type: 'Feature' as const,
+          geometry: { type: 'Point' as const, coordinates: [m.lng, m.lat] },
+          properties: {
+            sprite: m.sprite,
+            bearing: m.bearingDeg,
+            scaleFactor: m.scaleFactor,
+          },
+        })),
+      });
     };
 
     const syncTreesGeoJSON = (force = false) => {
@@ -893,6 +1012,14 @@ export function CityLifeLayer({
         'construction',
       ]);
 
+      const intersectionMajorClasses = new Set([
+        'motorway',
+        'trunk',
+        'primary',
+        'secondary',
+        'tertiary',
+      ]);
+
       for (let i = 0; i < roadFeats.length; i++) {
         const feat = roadFeats[i];
         const props = (feat.properties || {}) as Record<string, unknown>;
@@ -901,6 +1028,7 @@ export function CityLifeLayer({
         if (ignoredClasses.has(cls)) continue;
 
         const isMajor = majorClasses.has(cls);
+        const isIntersectionMajor = intersectionMajorClasses.has(cls);
         const isSidewalkFriendly = sidewalkClasses.has(cls);
         if (!isMajor && !isSidewalkFriendly) continue;
 
@@ -946,7 +1074,9 @@ export function CityLifeLayer({
             coords,
             cumDist,
             totalDist,
+            roadClass: cls,
             isMajor,
+            isIntersectionMajor,
             isSidewalkFriendly,
             roadHalfWidthM: getRoadHalfWidthMeters(cls),
             midCoord: midPt,
@@ -962,6 +1092,99 @@ export function CityLifeLayer({
       roads = nextRoads;
       majorRoadIndices = nextMajor;
       walkRoadIndices = nextWalk;
+
+      // Detect major road intersections (35°-145° crossings) for subtle zebra crosswalks & lane arrows
+      const nextMarkings: RoadMarkingEntity[] = [];
+      const junctionCenters: LngLat[] = [];
+      const endpoints: { segIdx: number; atEnd: boolean; coord: LngLat; headingDeg: number }[] = [];
+
+      const computeSegHeading = (a: LngLat, b: LngLat): number => {
+        const dLng = (b[0] - a[0]) * Math.cos(((a[1] + b[1]) * 0.5 * Math.PI) / 180);
+        const dLat = b[1] - a[1];
+        return ((Math.atan2(dLng, dLat) * 180) / Math.PI + 360) % 360;
+      };
+
+      for (let idx = 0; idx < nextRoads.length; idx++) {
+        const seg = nextRoads[idx];
+        if (!seg.isIntersectionMajor || !seg.onScreen || seg.totalDist < 28) continue;
+        const c = seg.coords;
+        endpoints.push({
+          segIdx: idx,
+          atEnd: false,
+          coord: c[0],
+          headingDeg: computeSegHeading(c[0], c[1]),
+        });
+        endpoints.push({
+          segIdx: idx,
+          atEnd: true,
+          coord: c[c.length - 1],
+          headingDeg: computeSegHeading(c[c.length - 1], c[c.length - 2]),
+        });
+      }
+
+      for (let i = 0; i < endpoints.length && junctionCenters.length < MAX_MARKING_INTERSECTIONS; i++) {
+        const epA = endpoints[i];
+        const segA = nextRoads[epA.segIdx];
+        let matched = false;
+        for (let j = i + 1; j < endpoints.length; j++) {
+          const epB = endpoints[j];
+          if (epB.segIdx === epA.segIdx) continue;
+          if (distMeters(epA.coord, epB.coord) > 7.5) continue;
+          // Angle between outgoing directions must indicate a real junction (35°..145°)
+          const diff = Math.abs((((epB.headingDeg - epA.headingDeg) + 540) % 360) - 180);
+          if (diff < 35 || diff > 145) continue;
+          matched = true;
+          break;
+        }
+        if (!matched) continue;
+
+        const tooClose = junctionCenters.some((jc) => distMeters(jc, epA.coord) < 32);
+        if (tooClose) continue;
+        junctionCenters.push(epA.coord);
+
+        const isWide =
+          segA.roadClass === 'motorway' ||
+          segA.roadClass === 'trunk' ||
+          segA.roadClass === 'primary' ||
+          segA.roadClass === 'secondary';
+        const zebraScale = isWide ? 1.05 : 0.78;
+        const zebraDist = epA.atEnd ? Math.max(4, segA.totalDist - 8) : Math.min(8, segA.totalDist * 0.35);
+        const dirIntoRoad: 1 | -1 = epA.atEnd ? -1 : 1;
+        const zPos = sampleSegmentAtDist(segA, zebraDist, 0, dirIntoRoad);
+        const zBearing = computeSegHeading([zPos.lng, zPos.lat], [zPos.nextLng, zPos.nextLat]);
+
+        nextMarkings.push({
+          lng: zPos.lng,
+          lat: zPos.lat,
+          bearingDeg: zBearing,
+          sprite: 'terranoova-zebra-cross',
+          scaleFactor: zebraScale,
+        });
+
+        // One simple directional arrow in the left lane approaching the crosswalk
+        if (segA.totalDist >= 42) {
+          const arrowDist = epA.atEnd
+            ? Math.max(6, segA.totalDist - 20)
+            : Math.min(20, segA.totalDist * 0.45);
+          const travelDir: 1 | -1 = epA.atEnd ? 1 : -1;
+          const aPos = sampleSegmentAtDist(
+            segA,
+            arrowDist,
+            getVehicleLaneOffsetMeters(segA),
+            travelDir,
+          );
+          const aBearing = computeSegHeading([aPos.lng, aPos.lat], [aPos.nextLng, aPos.nextLat]);
+          nextMarkings.push({
+            lng: aPos.lng,
+            lat: aPos.lat,
+            bearingDeg: aBearing,
+            sprite: 'terranoova-lane-arrow',
+            scaleFactor: isWide ? 0.62 : 0.5,
+          });
+        }
+      }
+
+      roadMarkings = nextMarkings;
     };
 
     const pickConnectedRoad = (
@@ -1006,13 +1229,11 @@ export function CityLifeLayer({
     };
 
     const spawnEntities = () => {
-      const isLeft = isLeftHandTraffic(countryRef.current?.code);
-      const exactLaneOffsetM = (isLeft ? -1 : 1) * VEHICLE_LANE_OFFSET_M;
       const bounds = map.getBounds();
 
       const cleanVehicleRoads = majorRoadIndices.filter((idx) => {
         const seg = roads[idx];
-        return seg && !segmentIntersectsBuildings(seg, exactLaneOffsetM, 1, buildings, 0.4);
+        return seg && !segmentIntersectsBuildings(seg, getVehicleLaneOffsetMeters(seg), 1, buildings, 0.4);
       });
       const vehiclePool = cleanVehicleRoads.length > 0 ? cleanVehicleRoads : majorRoadIndices;
 
@@ -1073,9 +1294,10 @@ export function CityLifeLayer({
         if (!seg) continue;
 
         const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+        const laneOffsetM = getVehicleLaneOffsetMeters(seg);
         for (const frac of [0.3, 0.65, 0.15, 0.85, 0.5]) {
           const dist = frac * seg.totalDist;
-          const pos = sampleSegmentAtDist(seg, dist, exactLaneOffsetM, dir);
+          const pos = sampleSegmentAtDist(seg, dist, laneOffsetM, dir);
           if (!isPointInsideBuilding(pos.lng, pos.lat, buildings, 0.6)) {
             const dLng = (pos.nextLng - pos.lng) * Math.cos((pos.lat * Math.PI) / 180);
             const dLat = pos.nextLat - pos.lat;
@@ -1159,9 +1381,11 @@ export function CityLifeLayer({
         walkRoadIndices = [];
         npcs = [];
         vehicles = [];
+        roadMarkings = [];
         osmBuildings = [];
         buildings = [];
         activeBubbles = [];
+        syncMarkingsGeoJSON(true);
         syncTreesGeoJSON(true);
         syncNpcsGeoJSON(z);
         syncVehiclesGeoJSON(z);
@@ -1393,6 +1617,7 @@ export function CityLifeLayer({
       }
 
       refreshVisibleTrees(bounds, force);
+      syncMarkingsGeoJSON(force);
       spawnEntities();
       syncNpcsGeoJSON(z);
       syncVehiclesGeoJSON(z);
@@ -1458,7 +1683,7 @@ export function CityLifeLayer({
       }
     };
 
-    const respawnVehicle = (v: VehicleEntity, exactLaneOffsetM: number) => {
+    const respawnVehicle = (v: VehicleEntity) => {
       const visible = majorRoadIndices.filter((idx) => roads[idx]?.onScreen);
       const pool = visible.length > 0 ? visible : majorRoadIndices;
       if (pool.length === 0) return;
@@ -1468,12 +1693,13 @@ export function CityLifeLayer({
         const nextSeg = roads[nextIdx];
         if (!nextSeg) continue;
         const nextDir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+        const laneOffsetM = getVehicleLaneOffsetMeters(nextSeg);
         const dist = nextDir === 1 ? 2.0 : Math.max(2.0, nextSeg.totalDist - 2.0);
-        const pos = sampleSegmentAtDist(nextSeg, dist, exactLaneOffsetM, nextDir);
+        const pos = sampleSegmentAtDist(nextSeg, dist, laneOffsetM, nextDir);
         const ahead = sampleSegmentAtDist(
           nextSeg,
           clamp(dist + nextDir * 6, 0, nextSeg.totalDist),
-          exactLaneOffsetM,
+          laneOffsetM,
           nextDir,
         );
         if (
@@ -1498,8 +1724,6 @@ export function CityLifeLayer({
       if (map.getZoom() >= SCAN_MIN_ZOOM) {
         refreshVisibleTrees(map.getBounds(), true);
       }
-      const isLeft = isLeftHandTraffic(countryRef.current?.code);
-      const exactLaneOffsetM = (isLeft ? -1 : 1) * VEHICLE_LANE_OFFSET_M;
       for (const npc of npcs) {
         if (isPointInsideBuilding(npc.lng, npc.lat, buildings, 0.6)) {
           respawnNpc(npc);
@@ -1507,14 +1731,12 @@ export function CityLifeLayer({
       }
       for (const v of vehicles) {
         if (isPointInsideBuilding(v.lng, v.lat, buildings, 0.4)) {
-          respawnVehicle(v, exactLaneOffsetM);
+          respawnVehicle(v);
         }
       }
     };
 
     const updateSimulation = (now: number, dt: number, zoom: number) => {
-      const isLeft = isLeftHandTraffic(countryRef.current?.code);
-      const exactLaneOffsetM = (isLeft ? -1 : 1) * VEHICLE_LANE_OFFSET_M;
 
       // Update NPCs walking on sidewalks
       if (zoom >= MIN_NPC_ZOOM - 0.2 && npcs.length > 0) {
@@ -1628,9 +1850,10 @@ export function CityLifeLayer({
           const v = vehicles[i];
           const seg = roads[v.roadIdx];
           if (!seg) {
-            respawnVehicle(v, exactLaneOffsetM);
+            respawnVehicle(v);
             continue;
           }
+          const exactLaneOffsetM = getVehicleLaneOffsetMeters(seg);
 
           if (v.fadeState === 'in') {
             v.alpha = Math.min(1, v.alpha + dt * 2.4);
@@ -1639,7 +1862,7 @@ export function CityLifeLayer({
             v.alpha = Math.max(0, v.alpha - dt * 3.0);
             v.speed = Math.max(0, v.speed - dt * 10);
             if (v.alpha <= 0.01) {
-              respawnVehicle(v, exactLaneOffsetM);
+              respawnVehicle(v);
               continue;
             }
           }
@@ -1719,11 +1942,12 @@ export function CityLifeLayer({
 
           const activeSeg = roads[v.roadIdx];
           if (!activeSeg) continue;
-          const pos = sampleSegmentAtDist(activeSeg, v.dist, exactLaneOffsetM, v.dir);
+          const activeLaneOffsetM = getVehicleLaneOffsetMeters(activeSeg);
+          const pos = sampleSegmentAtDist(activeSeg, v.dist, activeLaneOffsetM, v.dir);
           const aheadDist = clamp(v.dist + v.dir * 3.5, 0, activeSeg.totalDist);
           const aheadPos =
             Math.abs(aheadDist - v.dist) >= 0.6
-              ? sampleSegmentAtDist(activeSeg, aheadDist, exactLaneOffsetM, v.dir)
+              ? sampleSegmentAtDist(activeSeg, aheadDist, activeLaneOffsetM, v.dir)
               : { lng: pos.nextLng, lat: pos.nextLat };
 
           v.lng = pos.lng;
@@ -1907,6 +2131,8 @@ export function CityLifeLayer({
         if (map.getSource(TREE_SOURCE_ID)) map.removeSource(TREE_SOURCE_ID);
         if (map.getLayer(VEHICLE_LAYER_ID)) map.removeLayer(VEHICLE_LAYER_ID);
         if (map.getSource(VEHICLE_SOURCE_ID)) map.removeSource(VEHICLE_SOURCE_ID);
+        if (map.getLayer(MARKING_LAYER_ID)) map.removeLayer(MARKING_LAYER_ID);
+        if (map.getSource(MARKING_SOURCE_ID)) map.removeSource(MARKING_SOURCE_ID);
       } catch {
         // Ignore if map was already removed
       }

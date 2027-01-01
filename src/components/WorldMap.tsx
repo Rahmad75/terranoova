@@ -99,6 +99,7 @@ interface WorldMapProps {
   onMapReady?: (map: maplibregl.Map | null) => void;
   expeditionTrip?: ActiveExpedition | null;
   isFollowingTruck?: boolean;
+  tripSpeed?: number;
   onAutoUnfollowTruck?: () => void;
 }
 
@@ -646,7 +647,7 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     ];
 
     try {
-      // 1. Cream-white road edge casing
+      // 1. Cream-white road edge casing (widened for major & city 2-lane roads; alleys stay narrow)
       map.addLayer(
         {
           id: 'terranoova-road-casing',
@@ -665,17 +666,17 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
               'interpolate',
               ['exponential', 2],
               ['zoom'],
-              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 7, ['tertiary', 'residential'], 5, 2.5],
-              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 15, ['tertiary', 'residential'], 11, 5.5],
-              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 36, ['tertiary', 'residential'], 25, 13],
-              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 74, ['tertiary', 'residential'], 52, 26],
+              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 9.5, ['tertiary', 'residential'], 7, 2.5],
+              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 22, ['tertiary', 'residential'], 16.5, 5.5],
+              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 54, ['tertiary', 'residential'], 40, 13],
+              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 110, ['tertiary', 'residential'], 84, 26],
             ],
           },
         },
         insertBeforeRoads,
       );
 
-      // 2. Warm gray asphalt (#8a8f98) — exact zoom-interpolated widths per road class
+      // 2. Warm gray asphalt (#8a8f98) — widened 2-lane major & city roads; alleys stay narrow
       map.addLayer(
         {
           id: 'terranoova-road-asphalt',
@@ -694,39 +695,40 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
               'interpolate',
               ['exponential', 2],
               ['zoom'],
-              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 5, ['tertiary', 'residential'], 3, 1.5],
-              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 12, ['tertiary', 'residential'], 8, 4],
-              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 30, ['tertiary', 'residential'], 20, 10],
-              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 64, ['tertiary', 'residential'], 44, 22],
+              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 7, ['tertiary', 'residential'], 5, 1.5],
+              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 18, ['tertiary', 'residential'], 13, 4],
+              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 46, ['tertiary', 'residential'], 34, 10],
+              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 96, ['tertiary', 'residential'], 72, 22],
             ],
           },
         },
         insertBeforeRoads,
       );
 
-      // 3. Thin dashed white centerline
+      // 3. Crisp dashed white centerline dividing both lanes on major & city roads
       map.addLayer(
         {
           id: 'terranoova-road-centerline',
           type: 'line',
           source: sourceId,
           'source-layer': 'transportation',
-          minzoom: 15.5,
+          minzoom: 14.8,
           filter: centerLineFilter,
           layout: {
             'line-cap': 'butt',
             'line-join': 'round',
           },
           paint: {
-            'line-color': 'rgba(255, 255, 255, 0.88)',
-            'line-dasharray': [2.2, 2.2],
+            'line-color': 'rgba(255, 255, 255, 0.94)',
+            'line-dasharray': [2.8, 2.4],
             'line-width': [
               'interpolate',
               ['exponential', 2],
               ['zoom'],
-              15.5, 0.8,
-              18, 1.6,
-              20, 2.6,
+              14.8, 0.7,
+              16, 1.0,
+              18, 2.0,
+              20, 3.4,
             ],
           },
         },
@@ -759,6 +761,7 @@ export function WorldMap({
   onMapReady,
   expeditionTrip = null,
   isFollowingTruck = false,
+  tripSpeed = 1,
   onAutoUnfollowTruck,
 }: WorldMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -2218,6 +2221,7 @@ export function WorldMap({
         trip={expeditionTrip}
         username={ktpUsername || 'Player'}
         isFollowing={isFollowingTruck}
+        speedMultiplier={tripSpeed}
         onAutoUnfollow={() => onAutoUnfollowTruck?.()}
       />
 

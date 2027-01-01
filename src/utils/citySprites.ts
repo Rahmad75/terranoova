@@ -607,3 +607,82 @@ export function createAllTreeSpriteData(): TreeSpriteData[] {
   }
   return out;
 }
+
+export interface RoadMarkingSpriteData {
+  id: string;
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+/**
+ * Generates subtle, high-DPI top-down white road markings for major intersections:
+ * 1) Zebra crosswalk stripes perpendicular to road heading (bearing 0° = crossing E-W across N-S road)
+ * 2) Simple directional lane arrow pointing North (0° bearing)
+ */
+export function createRoadMarkingSpriteData(): RoadMarkingSpriteData[] {
+  const out: RoadMarkingSpriteData[] = [];
+
+  // 1. Zebra crosswalk (128x44 px at pixelRatio: 2 -> 64x22 logical px)
+  const zw = 128;
+  const zh = 44;
+  const zCanvas = document.createElement('canvas');
+  zCanvas.width = zw;
+  zCanvas.height = zh;
+  const zCtx = zCanvas.getContext('2d');
+  if (zCtx) {
+    zCtx.clearRect(0, 0, zw, zh);
+    zCtx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+    const stripeCount = 7;
+    const marginX = 6;
+    const usableW = zw - marginX * 2;
+    const step = usableW / stripeCount;
+    const stripeW = step * 0.56;
+    const padY = 5;
+    for (let i = 0; i < stripeCount; i++) {
+      const sx = marginX + i * step + (step - stripeW) * 0.5;
+      zCtx.beginPath();
+      zCtx.roundRect(sx, padY, stripeW, zh - padY * 2, 2.5);
+      zCtx.fill();
+    }
+    const zImg = zCtx.getImageData(0, 0, zw, zh);
+    out.push({
+      id: 'terranoova-zebra-cross',
+      width: zw,
+      height: zh,
+      data: new Uint8Array(zImg.data.buffer),
+    });
+  }
+
+  // 2. Simple lane arrow (36x72 px at pixelRatio: 2 -> 18x36 logical px, pointing North)
+  const aw = 36;
+  const ah = 72;
+  const aCanvas = document.createElement('canvas');
+  aCanvas.width = aw;
+  aCanvas.height = ah;
+  const aCtx = aCanvas.getContext('2d');
+  if (aCtx) {
+    aCtx.clearRect(0, 0, aw, ah);
+    aCtx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    // Arrowhead
+    aCtx.beginPath();
+    aCtx.moveTo(aw * 0.5, 6);
+    aCtx.lineTo(aw - 4, 30);
+    aCtx.lineTo(aw * 0.5 + 5.5, 30);
+    aCtx.lineTo(aw * 0.5 + 5.5, ah - 8);
+    aCtx.lineTo(aw * 0.5 - 5.5, ah - 8);
+    aCtx.lineTo(aw * 0.5 - 5.5, 30);
+    aCtx.lineTo(4, 30);
+    aCtx.closePath();
+    aCtx.fill();
+    const aImg = aCtx.getImageData(0, 0, aw, ah);
+    out.push({
+      id: 'terranoova-lane-arrow',
+      width: aw,
+      height: ah,
+      data: new Uint8Array(aImg.data.buffer),
+    });
+  }
+
+  return out;
+}

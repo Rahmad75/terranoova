@@ -22,6 +22,8 @@ interface ExpeditionHudProps {
   walletCurrency: string;
   availableOrderCount: number;
   isFollowing: boolean;
+  speedMultiplier?: number;
+  onCycleSpeed?: () => void;
   onOpenOrderBoard: () => void;
   onToggleFollow: () => void;
   onComplete: () => Promise<void>;
@@ -33,6 +35,8 @@ export function ExpeditionHud({
   walletCurrency,
   availableOrderCount,
   isFollowing,
+  speedMultiplier = 1,
+  onCycleSpeed,
   onOpenOrderBoard,
   onToggleFollow,
   onComplete,
@@ -124,10 +128,10 @@ export function ExpeditionHud({
         )}
       </div>
 
-      {/* Small dismissible notice when order has arrived */}
+      {/* Small dismissible notice when order has arrived (above trip bar) */}
       {showFinishedNotice && trip && (
-        <div className="fixed left-3 right-3 bottom-[152px] z-20 flex justify-center pointer-events-none">
-          <div className="pointer-events-auto max-w-sm w-full rounded-2xl bg-emerald-50/97 backdrop-blur-md border border-emerald-300 shadow-[0_6px_20px_rgba(16,185,129,0.2)] px-3 py-2 flex items-center justify-between gap-2 animate-fade-in">
+        <div className="fixed left-3 right-3 bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+202px)] z-[29] flex justify-center pointer-events-none">
+          <div className="pointer-events-auto max-w-lg w-full rounded-2xl bg-emerald-50/97 backdrop-blur-md border border-emerald-300 shadow-[0_6px_20px_rgba(16,185,129,0.2)] px-3 py-2 flex items-center justify-between gap-2 animate-fade-in">
             <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0" />
               <div className="min-w-0">
@@ -161,16 +165,16 @@ export function ExpeditionHud({
         </div>
       )}
 
-      {/* Slim bottom trip bar (strictly max 64px when collapsed; tap to expand/collapse detail) */}
+      {/* Slim bottom trip bar positioned strictly above Chat button & OpenFreeMap attribution */}
       {trip && pos && (
-        <div className="fixed left-3 right-3 bottom-[84px] z-20 flex flex-col items-center pointer-events-none">
-          <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white/95 backdrop-blur-md border border-orange-200/90 shadow-[0_6px_22px_rgba(15,23,42,0.14)] overflow-hidden">
+        <div className="fixed left-3 right-3 bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+130px)] z-[28] flex flex-col items-center pointer-events-none">
+          <div className="pointer-events-auto w-full max-w-lg rounded-2xl bg-white/96 backdrop-blur-md border border-orange-200/90 shadow-[0_8px_24px_rgba(15,23,42,0.16)] overflow-hidden">
             {/* Expanded detail drawer (toggled on bar tap) */}
             {isExpanded && (
               <div className="px-3 pt-2.5 pb-2 border-b border-slate-100 bg-orange-50/40 space-y-2 animate-fade-in">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-slate-600 truncate">
-                    {trip.fromCity} → {trip.toCity} ({trip.deliveryKm.toFixed(1)} km)
+                <div className="flex items-center justify-between text-[11px] gap-2">
+                  <span className="font-semibold text-slate-700 truncate">
+                    {trip.cargo} · {trip.fromCity} → {trip.toCity} ({trip.deliveryKm.toFixed(1)} km)
                   </span>
                   <span className="font-bold text-orange-800 tabular-nums shrink-0">
                     {pos.isFinished ? 'Tiba' : `ETA ${formatDurationShort(pos.remainingMs / 1000)}`}
@@ -212,33 +216,57 @@ export function ExpeditionHud({
               </div>
             )}
 
-            {/* Always-compact bar: strictly max-h-[64px] */}
-            <button
-              type="button"
+            {/* Always-compact bar (max 64px): tujuan, sisa jarak, sisa waktu, tombol kecepatan */}
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => setIsExpanded((prev) => !prev)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setIsExpanded((prev) => !prev);
+                }
+              }}
               aria-expanded={isExpanded}
               aria-label={isExpanded ? 'Perkecil bilah perjalanan' : 'Perluas detail perjalanan'}
-              className="w-full h-[58px] max-h-[64px] px-3 flex flex-col justify-center gap-1.5 text-left hover:bg-slate-50/60 transition-colors cursor-pointer"
+              className="w-full h-[60px] max-h-[64px] px-2.5 flex flex-col justify-center gap-1.5 text-left hover:bg-slate-50/60 transition-colors cursor-pointer"
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <div className="w-7 h-7 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0">
                     <Truck className="w-3.5 h-3.5" />
                   </div>
-                  <div className="min-w-0 flex items-baseline gap-1.5">
+                  <div className="min-w-0 flex flex-col leading-tight">
                     <span className="text-[12px] font-extrabold text-slate-900 truncate">
-                      {trip.cargo}
+                      {trip.toCity}
                     </span>
-                    <span className="text-[11px] font-semibold text-slate-500 truncate">
-                      → {trip.toCity}
+                    <span className="text-[10.5px] font-semibold text-slate-600 truncate tabular-nums">
+                      {pos.isFinished
+                        ? 'Tiba di tujuan · 0.0 km'
+                        : `${pos.remainingKm.toFixed(1)} km · ${formatDurationShort(pos.remainingMs / 1000)}`}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[11px] font-extrabold text-orange-700 tabular-nums">
-                    {pos.isFinished ? 'Tiba' : `${pos.remainingKm.toFixed(1)} km`}
-                  </span>
+                  {onCycleSpeed && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCycleSpeed();
+                      }}
+                      title="Ubah kecepatan tampilan truk"
+                      aria-label={`Kecepatan tampilan ${speedMultiplier}x`}
+                      className={`h-7 min-w-[36px] px-2 rounded-lg text-[10.5px] font-extrabold tabular-nums border transition-colors cursor-pointer ${
+                        speedMultiplier > 1
+                          ? 'bg-orange-600 text-white border-orange-500'
+                          : 'bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-100'
+                      }`}
+                    >
+                      {speedMultiplier}x
+                    </button>
+                  )}
                   {isExpanded ? (
                     <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
                   ) : (
@@ -257,7 +285,7 @@ export function ExpeditionHud({
                   style={{ width: `${percent}%` }}
                 />
               </div>
-            </button>
+            </div>
           </div>
         </div>
       )}
