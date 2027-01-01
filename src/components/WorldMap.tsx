@@ -6,7 +6,7 @@ import { createFacadePatternImageData } from '../utils/citySprites';
 import { CityLifeLayer } from './CityLifeLayer';
 import { ExpeditionMapLayer } from './ExpeditionMapLayer';
 import type { ActiveExpedition } from '../data/expedition';
-
+ 
 import { getHouseLevelDef } from '../data/houseLevels';
 import { resolveTappedBuildingArea } from '../utils/buildingAreaStitcher';
 import {
