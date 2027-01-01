@@ -462,47 +462,7 @@ export function serializeHouseForCloud(house: PlayerHouse | null): CloudFirstHou
 }
 
 export function deserializeHouseFromCloud(h: CloudFirstHouse | null | undefined): PlayerHouse | null {
-  if (!h || !Array.isArray(h.footprintRingPoints) || h.footprintRingPoints.length < 3) {
-    return null;
-  }
-  const footprintRing: [number, number][] = h.footprintRingPoints.map((pt) => [pt.lng, pt.lat]);
-  const safeArea = getSafeHouseAreaM2(h.baseAreaM2, footprintRing);
-  const derivedTier = getHouseTier(safeArea);
-  const parsed: PlayerHouse = {
-    countryCode: h.countryCode.toUpperCase(),
-    countryName: h.countryName,
-    cityName: h.cityName,
-    streetAddress:
-      typeof h.streetAddress === 'string' && h.streetAddress.trim().length > 0
-        ? h.streetAddress.trim()
-        : undefined,
-    lng: h.lng,
-    lat: h.lat,
-    footprintRing,
-    baseAreaM2: safeArea,
-    isRare: Boolean(h.isRare),
-    tier: (h.tier as PlayerHouse['tier']) ?? derivedTier.id,
-    tierLabel: h.tierLabel ?? derivedTier.label,
-    incomeBonusPct: typeof h.incomeBonusPct === 'number' ? h.incomeBonusPct : derivedTier.incomeBonusPct,
-    category: h.category as PlayerHouse['category'],
-    categoryLabel: h.categoryLabel,
-    categoryBonusLabel: h.categoryBonusLabel,
-    categoryIncomeBonusPct: typeof h.categoryIncomeBonusPct === 'number' ? h.categoryIncomeBonusPct : 0,
-    upgradeDiscountPct: typeof h.upgradeDiscountPct === 'number' ? h.upgradeDiscountPct : 0,
-    distanceFromCenterM: typeof h.distanceFromCenterM === 'number' ? h.distanceFromCenterM : undefined,
-    percentile: typeof h.percentile === 'number' ? h.percentile : undefined,
-    rank: typeof h.rank === 'number' ? h.rank : undefined,
-    comparedCount: typeof h.comparedCount === 'number' ? h.comparedCount : undefined,
-    level: clamp(Math.floor(h.level), 1, 10),
-    pendingLevel: typeof h.pendingLevel === 'number' ? h.pendingLevel : null,
-    buildStartedAt: typeof h.buildStartedAt === 'number' ? h.buildStartedAt : null,
-    buildEndsAt: typeof h.buildEndsAt === 'number' ? h.buildEndsAt : null,
-    claimedAtIso: h.claimedAtIso,
-    status: normalizeHouseStatus(h.status),
-    price:
-      typeof h.price === 'number' && Number.isFinite(h.price) && h.price >= 0 ? h.price : null,
-  };
-  return reconcileHouseTimer(parsed, Date.now());
+  return getPlayerHouse(h);
 }
 
 export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState {
@@ -515,12 +475,13 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
       }
     }
   }
-  const rawHouse = deserializeHouseFromCloud(docData.firstHouse);
+  const rawHouse = getPlayerHouse(docData, docData.citizenshipCode);
+  const rawFirstPending =
+    isPlainRecord(docData.firstHouse) && typeof docData.firstHouse.pendingLevel === 'number'
+      ? docData.firstHouse.pendingLevel
+      : null;
   const houseTimerCompleted = Boolean(
-    docData.firstHouse &&
-      docData.firstHouse.pendingLevel !== null &&
-      rawHouse &&
-      rawHouse.pendingLevel === null,
+    rawFirstPending !== null && rawHouse && rawHouse.pendingLevel === null,
   );
   const walletNeedsInit =
     typeof docData.walletCurrency !== 'string' ||
@@ -913,7 +874,7 @@ export async function createCloudProfileWithUsername(params: {
           level,
           visited: stamps,
         },
-        house: deserializeHouseFromCloud(firstHouse),
+        house: getPlayerHouse({ firstHouse }, countryCode),
         work: {
           walletCurrency: getCountryCurrencyCode(countryCode),
           walletAmount: 0,
@@ -974,6 +935,13 @@ function isValidCloudHouseDoc(h: unknown): h is CloudFirstHouse {
   );
 }
 
+export type PlayerHouseSource =
+  | 'firstHouse'
+  | 'legacy_list'
+  | 'legacy_field'
+  | 'publicHouses'
+  | 'state_house';
+
 export interface GarageHouseInfo {
   countryCode: string;
   countryName: string;
@@ -984,7 +952,13 @@ export interface GarageHouseInfo {
   baseAreaM2: number;
   level: number;
   claimedAtIso: string;
-  source: 'firstHouse' | 'legacy_list' | 'legacy_field' | 'publicHouses' | 'state_house';
+  source: PlayerHouseSource;
+}
+
+export interface PlayerHouseLookupOptions {
+  username?: string | null;
+  countryCode?: string | null;
+  knownHouse?: PlayerHouse | null;
 }
 
 export function getCountryCapitalName(countryCode?: string | null): string {
@@ -1028,11 +1002,15 @@ function parseFlexibleRing(raw: Record<string, unknown>): [number, number][] {
   return [];
 }
 
-function extractGarageHouseFromRaw(
+/**
+ * Parse a single house record loosely while preserving ALL optional fields
+ * (tier, category, bonuses, upgradeDiscountPct, rank, streetAddress, timers, status, price).
+ * Missing optional fields never cause a valid house to be rejected.
+ */
+function parsePlayerHouseFromRaw(
   raw: unknown,
-  source: GarageHouseInfo['source'],
   fallbackCountryCode?: string | null,
-): GarageHouseInfo | null {
+): PlayerHouse | null {
   if (!isPlainRecord(raw)) return null;
   const ring = parseFlexibleRing(raw);
   let lng = parseFiniteCoord(raw.lng ?? raw.lon ?? raw.longitude);
@@ -1082,99 +1060,171 @@ function extractGarageHouseFromRaw(
     getCountryCapitalName(fallbackCode) ||
     '-';
 
+  const footprintRing: [number, number][] =
+    ring.length >= 3
+      ? ring
+      : [
+          [lng - 0.0001, lat - 0.0001],
+          [lng + 0.0001, lat - 0.0001],
+          [lng + 0.0001, lat + 0.0001],
+        ];
+  const baseAreaM2 = getSafeHouseAreaM2(parseFiniteCoord(raw.baseAreaM2), footprintRing);
+  const derivedTier = getHouseTier(baseAreaM2);
   const rawLevel = parseFiniteCoord(raw.level);
   const level = rawLevel !== null ? clamp(Math.floor(rawLevel), 1, 10) : 1;
-  const baseAreaM2 = getSafeHouseAreaM2(parseFiniteCoord(raw.baseAreaM2), ring);
+  const pendingLevel = parseFiniteCoord(raw.pendingLevel);
+  const buildStartedAt = parseFiniteCoord(raw.buildStartedAt);
+  const buildEndsAt = parseFiniteCoord(raw.buildEndsAt);
+  const incomeBonusPct = parseFiniteCoord(raw.incomeBonusPct);
+  const categoryIncomeBonusPct = parseFiniteCoord(raw.categoryIncomeBonusPct);
+  const upgradeDiscountPct = parseFiniteCoord(raw.upgradeDiscountPct);
+  const distanceFromCenterM = parseFiniteCoord(raw.distanceFromCenterM);
+  const percentile = parseFiniteCoord(raw.percentile);
+  const rank = parseFiniteCoord(raw.rank);
+  const comparedCount = parseFiniteCoord(raw.comparedCount);
+  const price = parseFiniteCoord(raw.price);
   const claimedAtIso =
     typeof raw.claimedAtIso === 'string' && raw.claimedAtIso.trim().length > 0
       ? raw.claimedAtIso.trim()
       : new Date().toISOString();
 
-  return {
+  const parsed: PlayerHouse = {
     countryCode,
     countryName,
     cityName,
+    streetAddress:
+      typeof raw.streetAddress === 'string' && raw.streetAddress.trim().length > 0
+        ? raw.streetAddress.trim()
+        : undefined,
     lng,
     lat,
-    footprintRing: ring.length >= 3 ? ring : [
-      [lng - 0.0001, lat - 0.0001],
-      [lng + 0.0001, lat - 0.0001],
-      [lng + 0.0001, lat + 0.0001],
-    ],
+    footprintRing,
     baseAreaM2,
+    isRare: Boolean(raw.isRare),
+    tier:
+      typeof raw.tier === 'string' && raw.tier.trim().length > 0
+        ? (raw.tier as PlayerHouse['tier'])
+        : derivedTier.id,
+    tierLabel:
+      typeof raw.tierLabel === 'string' && raw.tierLabel.trim().length > 0
+        ? raw.tierLabel
+        : derivedTier.label,
+    incomeBonusPct: incomeBonusPct !== null ? incomeBonusPct : derivedTier.incomeBonusPct,
+    category:
+      typeof raw.category === 'string' && raw.category.trim().length > 0
+        ? (raw.category as PlayerHouse['category'])
+        : undefined,
+    categoryLabel: typeof raw.categoryLabel === 'string' ? raw.categoryLabel : undefined,
+    categoryBonusLabel:
+      typeof raw.categoryBonusLabel === 'string' ? raw.categoryBonusLabel : undefined,
+    categoryIncomeBonusPct: categoryIncomeBonusPct !== null ? categoryIncomeBonusPct : 0,
+    upgradeDiscountPct: upgradeDiscountPct !== null ? upgradeDiscountPct : 0,
+    distanceFromCenterM: distanceFromCenterM !== null ? distanceFromCenterM : undefined,
+    percentile: percentile !== null ? percentile : undefined,
+    rank: rank !== null ? rank : undefined,
+    comparedCount: comparedCount !== null ? comparedCount : undefined,
     level,
+    pendingLevel: pendingLevel !== null ? pendingLevel : null,
+    buildStartedAt: buildStartedAt !== null ? buildStartedAt : null,
+    buildEndsAt: buildEndsAt !== null ? buildEndsAt : null,
     claimedAtIso,
+    status: normalizeHouseStatus(raw.status),
+    price: price !== null && price >= 0 ? price : null,
+  };
+
+  return reconcileHouseTimer(parsed, Date.now());
+}
+
+function playerHouseToGarageInfo(
+  house: PlayerHouse,
+  source: PlayerHouseSource,
+): GarageHouseInfo {
+  return {
+    countryCode: house.countryCode,
+    countryName: house.countryName,
+    cityName: house.cityName,
+    lng: house.lng,
+    lat: house.lat,
+    footprintRing: house.footprintRing,
+    baseAreaM2: house.baseAreaM2,
+    level: house.level,
+    claimedAtIso: house.claimedAtIso,
     source,
   };
 }
 
-/**
- * Resolve player's garage house from a Firestore user document using the exact same
- * primary field as the map & HouseSheet (`firstHouse`), plus legacy fallbacks.
- */
-export function findGarageHouseInUserRecord(
-  data: Record<string, unknown>,
+export function getPlayerHouseWithSource(
+  player: unknown,
   fallbackCountryCode?: string | null,
-): GarageHouseInfo | null {
+): { house: PlayerHouse; source: PlayerHouseSource } | null {
+  if (!isPlainRecord(player)) return null;
   const docCountry =
-    typeof data.citizenshipCode === 'string' && data.citizenshipCode.trim().length >= 2
-      ? data.citizenshipCode.trim().toUpperCase()
+    typeof player.citizenshipCode === 'string' && player.citizenshipCode.trim().length >= 2
+      ? player.citizenshipCode.trim().toUpperCase()
       : fallbackCountryCode;
 
-  // 1. Primary source used by map label ("Rumah ...") & HouseSheet
-  const primary = extractGarageHouseFromRaw(data.firstHouse, 'firstHouse', docCountry);
-  if (primary) return primary;
+  // 1. Primary source used across the app (`firstHouse`)
+  const primary = parsePlayerHouseFromRaw(player.firstHouse, docCountry);
+  if (primary) return { house: primary, source: 'firstHouse' };
 
   // 2. Fallback: house list fields on the user document
   for (const listKey of ['houses', 'properties']) {
-    const arr = data[listKey];
+    const arr = player[listKey];
     if (Array.isArray(arr)) {
       for (const item of arr) {
-        const found = extractGarageHouseFromRaw(item, 'legacy_list', docCountry);
-        if (found) return found;
+        const found = parsePlayerHouseFromRaw(item, docCountry);
+        if (found) return { house: found, source: 'legacy_list' };
       }
     }
   }
 
   // 3. Fallback: single legacy house fields on the user document
   for (const fieldKey of ['home', 'property', 'rumah']) {
-    const found = extractGarageHouseFromRaw(data[fieldKey], 'legacy_field', docCountry);
-    if (found) return found;
+    const found = parsePlayerHouseFromRaw(player[fieldKey], docCountry);
+    if (found) return { house: found, source: 'legacy_field' };
   }
+
+  // 4. Direct house record support (e.g., `publicHouses` doc or raw `PlayerHouse`/`CloudFirstHouse`)
+  const direct = parsePlayerHouseFromRaw(player, docCountry);
+  if (direct) return { house: direct, source: 'publicHouses' };
 
   return null;
 }
 
-export function garageInfoToPlayerHouse(info: GarageHouseInfo): PlayerHouse {
-  const derivedTier = getHouseTier(info.baseAreaM2);
-  return {
-    countryCode: info.countryCode,
-    countryName: info.countryName,
-    cityName: info.cityName,
-    lng: info.lng,
-    lat: info.lat,
-    footprintRing: info.footprintRing,
-    baseAreaM2: info.baseAreaM2,
-    isRare: false,
-    tier: derivedTier.id,
-    tierLabel: derivedTier.label,
-    incomeBonusPct: derivedTier.incomeBonusPct,
-    level: info.level,
-    pendingLevel: null,
-    buildStartedAt: null,
-    buildEndsAt: null,
-    claimedAtIso: info.claimedAtIso,
-    status: 'tidak_dijual',
-    price: null,
-  };
+/**
+ * Single shared helper to read a player's house across ALL features
+ * (Status / Istirahat di Rumah, Ekspedisi, Kerja, Gajiku, Gelar, Panel Rumah, Peta).
+ * Checks `firstHouse`, then `houses`/`properties`, then `home`/`property`/`rumah`,
+ * with loose validation for legacy data and full preservation of optional house fields.
+ */
+export function getPlayerHouse(
+  player: unknown,
+  fallbackCountryCode?: string | null,
+): PlayerHouse | null {
+  return getPlayerHouseWithSource(player, fallbackCountryCode)?.house ?? null;
 }
 
 /**
- * Non-destructive fallback lookup for Expedition garage house if `firstHouse` is absent:
- * checks player's `users/{uid}` legacy fields, then `publicHouses/{uid}`, then `publicHouses`
- * matching the player's own username. Never modifies Firestore house data.
+ * Resolve player's garage house from a Firestore user document using the shared `getPlayerHouse`.
  */
-export async function loadOwnGarageHouseFallback(params: {
+export function findGarageHouseInUserRecord(
+  data: Record<string, unknown>,
+  fallbackCountryCode?: string | null,
+): GarageHouseInfo | null {
+  const result = getPlayerHouseWithSource(data, fallbackCountryCode);
+  return result ? playerHouseToGarageInfo(result.house, result.source) : null;
+}
+
+export function garageInfoToPlayerHouse(info: GarageHouseInfo): PlayerHouse {
+  return parsePlayerHouseFromRaw(info, info.countryCode) as PlayerHouse;
+}
+
+/**
+ * Non-destructive shared fallback lookup for player house when primary `house` state is absent:
+ * checks `users/{uid}` via `getPlayerHouse`, then `publicHouses/{uid}`, then `publicHouses`
+ * owned by the player's own UID / username. Never modifies Firestore house data.
+ */
+export async function loadOwnHouseFallback(params: {
   uid: string;
   username?: string | null;
   countryCode?: string | null;
@@ -1183,13 +1233,11 @@ export async function loadOwnGarageHouseFallback(params: {
   try {
     const userSnap = await getDoc(doc(db, 'users', uid));
     if (userSnap.exists()) {
-      const foundInUser = findGarageHouseInUserRecord(
+      const foundInUser = getPlayerHouse(
         userSnap.data() as Record<string, unknown>,
         countryCode,
       );
-      if (foundInUser) {
-        return garageInfoToPlayerHouse(foundInUser);
-      }
+      if (foundInUser) return foundInUser;
     }
   } catch {
     // continue to publicHouses fallback
@@ -1198,14 +1246,8 @@ export async function loadOwnGarageHouseFallback(params: {
   try {
     const ownPubSnap = await getDoc(doc(db, 'publicHouses', uid));
     if (ownPubSnap.exists()) {
-      const foundPub = extractGarageHouseFromRaw(
-        ownPubSnap.data(),
-        'publicHouses',
-        countryCode,
-      );
-      if (foundPub) {
-        return garageInfoToPlayerHouse(foundPub);
-      }
+      const foundPub = getPlayerHouse(ownPubSnap.data(), countryCode);
+      if (foundPub) return foundPub;
     }
   } catch {
     // continue to username scan fallback
@@ -1220,7 +1262,7 @@ export async function loadOwnGarageHouseFallback(params: {
       limit(200),
     );
     const snap = await getDocs(q);
-    let matched: GarageHouseInfo | null = null;
+    let matched: PlayerHouse | null = null;
     snap.forEach((docSnap) => {
       if (matched) return;
       const d = docSnap.data() as Record<string, unknown>;
@@ -1228,13 +1270,53 @@ export async function loadOwnGarageHouseFallback(params: {
       const ownerUsername =
         typeof d.ownerUsername === 'string' ? d.ownerUsername.trim().toLowerCase() : '';
       if (ownerUid === uid || (ownerUsername && ownerUsername === cleanUsername)) {
-        matched = extractGarageHouseFromRaw(d, 'publicHouses', countryCode);
+        matched = getPlayerHouse(d, countryCode);
       }
     });
-    return matched ? garageInfoToPlayerHouse(matched) : null;
+    return matched;
   } catch {
     return null;
   }
+}
+
+export const loadOwnGarageHouseFallback = loadOwnHouseFallback;
+
+async function resolvePlayerHouseInTransaction(
+  tx: { get: (ref: ReturnType<typeof doc>) => Promise<{ exists: () => boolean; data: () => unknown }> },
+  uid: string,
+  userData: Record<string, unknown>,
+  options?: PlayerHouseLookupOptions,
+  preloadedFallback?: PlayerHouse | null,
+): Promise<PlayerHouse | null> {
+  const countryCode =
+    (typeof userData.citizenshipCode === 'string' && userData.citizenshipCode.trim().length >= 2
+      ? userData.citizenshipCode
+      : options?.countryCode) ?? null;
+
+  // 1. Primary (`firstHouse`) & legacy fields (`houses`, `properties`, `home`, `property`, `rumah`)
+  const inUser = getPlayerHouse(userData, countryCode);
+  if (inUser) return inUser;
+
+  // 2. Own document in `publicHouses/{uid}`
+  const pubSnap = await tx.get(doc(db, 'publicHouses', uid));
+  if (pubSnap.exists()) {
+    const inPubDoc = getPlayerHouse(pubSnap.data(), countryCode);
+    if (inPubDoc) return inPubDoc;
+  }
+
+  // 3. Preloaded `publicHouses` match by player's own UID / username
+  if (preloadedFallback) {
+    const parsedPre = getPlayerHouse(preloadedFallback, countryCode);
+    if (parsedPre) return parsedPre;
+  }
+
+  // 4. Known resolved house from unified client state
+  if (options?.knownHouse) {
+    const parsedKnown = getPlayerHouse(options.knownHouse, countryCode);
+    if (parsedKnown) return parsedKnown;
+  }
+
+  return null;
 }
 
 function mergeHousePreservingFields(
@@ -1416,7 +1498,7 @@ export async function safeMergeUserToCloud(
 
       // Special strict guard for firstHouse
       if (key === 'firstHouse') {
-        const hasExistingHouse = isValidCloudHouseDoc(existingVal);
+        const hasExistingHouse = Boolean(getPlayerHouse({ firstHouse: existingVal }));
         const hasIncomingHouse = isValidCloudHouseDoc(val);
         if (!hasIncomingHouse) {
           if (hasExistingHouse || !isEmptyFieldValue(existingVal)) {
@@ -1424,8 +1506,8 @@ export async function safeMergeUserToCloud(
           }
           continue;
         }
-        safePayload.firstHouse = hasExistingHouse
-          ? mergeHousePreservingFields(existingVal, val, blocked)
+        safePayload.firstHouse = hasExistingHouse && isPlainRecord(existingVal)
+          ? mergeHousePreservingFields(existingVal as unknown as CloudFirstHouse, val, blocked)
           : val;
         continue;
       }
@@ -2035,26 +2117,44 @@ export type PerformStatusActionResult =
 export async function performStatusActionInCloud(
   uid: string,
   actionId: StatusActionId,
+  options?: PlayerHouseLookupOptions,
 ): Promise<PerformStatusActionResult> {
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
   const actionDef = STATUS_ACTIONS[actionId];
 
   try {
+    let preloadedFallbackHouse: PlayerHouse | null = null;
+    if (actionDef.requiresHouse && !options?.knownHouse && options?.username) {
+      preloadedFallbackHouse = await loadOwnHouseFallback({
+        uid,
+        username: options.username,
+        countryCode: options.countryCode,
+      });
+    }
+
     return await runTransaction(db, async (tx) => {
       const snap = await tx.get(userRef);
       if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
-      const data = snap.data() as CloudUserDoc;
+      const data = snap.data() as CloudUserDoc & Record<string, unknown>;
 
-      const hasHouse = Boolean(data.firstHouse && isValidCloudHouseDoc(data.firstHouse));
-      if (actionDef.requiresHouse && !hasHouse) {
-        const nowMs = Date.now();
-        const { status: current } = sanitizePlayerStatus(data.status, nowMs);
-        return {
-          ok: false,
-          reason: 'house_required',
-          status: applyStatusDecay(current, nowMs).status,
-        } as const;
+      if (actionDef.requiresHouse) {
+        const resolvedHouse = await resolvePlayerHouseInTransaction(
+          tx,
+          uid,
+          data,
+          options,
+          preloadedFallbackHouse,
+        );
+        if (!resolvedHouse) {
+          const nowMs = Date.now();
+          const { status: current } = sanitizePlayerStatus(data.status, nowMs);
+          return {
+            ok: false,
+            reason: 'house_required',
+            status: applyStatusDecay(current, nowMs).status,
+          } as const;
+        }
       }
 
       const nowMs = Date.now();
@@ -2165,11 +2265,7 @@ export type StartExpeditionResult =
   | { ok: true; trip: ActiveExpedition }
   | { ok: false; reason: 'trip_active' | 'house_required' | 'no_profile'; existingTrip?: ActiveExpedition };
 
-export interface StartExpeditionOptions {
-  username?: string | null;
-  countryCode?: string | null;
-  knownHouse?: PlayerHouse | null;
-}
+export type StartExpeditionOptions = PlayerHouseLookupOptions;
 
 export async function startExpeditionInCloud(
   uid: string,
@@ -2192,20 +2288,13 @@ export async function startExpeditionInCloud(
 
   try {
     // Pre-check publicHouses by username only if needed (outside transaction since list queries cannot run inside tx)
-    let fallbackHouseByUsername: GarageHouseInfo | null = null;
+    let preloadedFallbackHouse: PlayerHouse | null = null;
     if (!options?.knownHouse && options?.username) {
-      const pubHouse = await loadOwnGarageHouseFallback({
+      preloadedFallbackHouse = await loadOwnHouseFallback({
         uid,
         username: options.username,
         countryCode: options.countryCode,
       });
-      if (pubHouse) {
-        fallbackHouseByUsername = extractGarageHouseFromRaw(
-          pubHouse,
-          'publicHouses',
-          options.countryCode,
-        );
-      }
     }
 
     return await runTransaction(db, async (tx) => {
@@ -2213,35 +2302,13 @@ export async function startExpeditionInCloud(
       if (!snap.exists()) return { ok: false, reason: 'no_profile' } as const;
       const data = snap.data() as CloudUserDoc & Record<string, unknown>;
 
-      // 1. Primary (`firstHouse`) & legacy fields (`houses`, `properties`, `home`, `property`, `rumah`)
-      let garageHouse = findGarageHouseInUserRecord(data, options?.countryCode);
-
-      // 2. Fallback: own document in `publicHouses/{uid}`
-      if (!garageHouse) {
-        const pubRef = doc(db, 'publicHouses', uid);
-        const pubSnap = await tx.get(pubRef);
-        if (pubSnap.exists()) {
-          garageHouse = extractGarageHouseFromRaw(
-            pubSnap.data(),
-            'publicHouses',
-            data.citizenshipCode || options?.countryCode,
-          );
-        }
-      }
-
-      // 3. Fallback: publicHouses doc matched by player's own username
-      if (!garageHouse && fallbackHouseByUsername) {
-        garageHouse = fallbackHouseByUsername;
-      }
-
-      // 4. Fallback: exact same resolved house object displayed on map & HouseSheet
-      if (!garageHouse && options?.knownHouse) {
-        garageHouse = extractGarageHouseFromRaw(
-          options.knownHouse,
-          'state_house',
-          data.citizenshipCode || options?.countryCode,
-        );
-      }
+      const garageHouse = await resolvePlayerHouseInTransaction(
+        tx,
+        uid,
+        data,
+        options,
+        preloadedFallbackHouse,
+      );
 
       if (!garageHouse) return { ok: false, reason: 'house_required' } as const;
 

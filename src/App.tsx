@@ -98,11 +98,12 @@ import {
   findMatchingPublicHouse,
   getCountryCapitalName,
   getCountryCurrencyCode,
+  getPlayerHouse,
   initializeWalletIfMissing,
   isLegacyDataMigrated,
   isUsernameAvailable,
   loadCloudProfile,
-  loadOwnGarageHouseFallback,
+  loadOwnHouseFallback,
   loadPublicHouses,
   logAllLocalStorageKeys,
   markLegacyDataMigrated,
@@ -198,39 +199,39 @@ export default function App() {
   const [expeditionBoardWindow, setExpeditionBoardWindow] = useState<number>(() =>
     getBoardWindowIndex(Date.now()),
   );
-  const [expeditionFallbackHouse, setExpeditionFallbackHouse] = useState<PlayerHouse | null>(null);
+  const [fallbackPlayerHouse, setFallbackPlayerHouse] = useState<PlayerHouse | null>(null);
 
-  // Non-destructive fallback lookup ONLY when primary `house` state is null
+  // Non-destructive shared fallback lookup ONLY when primary `house` state is null
   useEffect(() => {
     if (house || !authUser || !ktp) {
-      setExpeditionFallbackHouse(null);
+      setFallbackPlayerHouse(null);
       return;
     }
     let cancelled = false;
-    void loadOwnGarageHouseFallback({
+    void loadOwnHouseFallback({
       uid: authUser.uid,
       username: ktp.username,
       countryCode: ktp.countryCode,
     }).then((found) => {
-      if (!cancelled) setExpeditionFallbackHouse(found);
+      if (!cancelled) setFallbackPlayerHouse(found);
     });
     return () => {
       cancelled = true;
     };
   }, [house, authUser, ktp]);
 
-  // Same exact house source as map label ("Rumah ...") & HouseSheet, with capital fallback if city empty
-  const expeditionGarageHouse = useMemo<PlayerHouse | null>(() => {
-    const source = house ?? expeditionFallbackHouse;
-    if (!source) return null;
-    const rawCity = source.cityName?.trim() ?? '';
-    if (rawCity && rawCity !== '-') return source;
+  // Single unified player house used by Status, Ekspedisi, Kerja, Gajiku, Gelar, Rumah, and Peta
+  const playerHouse = useMemo<PlayerHouse | null>(() => {
+    const resolved = getPlayerHouse(house ?? fallbackPlayerHouse, ktp?.countryCode);
+    if (!resolved) return null;
+    const rawCity = resolved.cityName?.trim() ?? '';
+    if (rawCity && rawCity !== '-') return resolved;
     const capital =
-      getCountryCapitalName(source.countryCode) ||
+      getCountryCapitalName(resolved.countryCode) ||
       getCountryCapitalName(ktp?.countryCode) ||
       '-';
-    return { ...source, cityName: capital };
-  }, [house, expeditionFallbackHouse, ktp?.countryCode]);
+    return { ...resolved, cityName: capital };
+  }, [house, fallbackPlayerHouse, ktp?.countryCode]);
   const [suggestionQuota, setSuggestionQuota] = useState<SuggestionQuotaState>(() =>
     loadSuggestionQuota(),
   );
@@ -1076,12 +1077,12 @@ export default function App() {
   }, [house, progress, authUser, ktp]);
 
   const handleFlyToHouse = useCallback(() => {
-    if (!house) return;
+    if (!playerHouse) return;
     setIsHouseOpen(false);
     setIsCountryPanelOpen(false);
     clearBuildingPopup();
     setFlyToHouseTrigger((prev) => prev + 1);
-  }, [house, clearBuildingPopup]);
+  }, [playerHouse, clearBuildingPopup]);
 
   const handleOpenChat = useCallback(() => {
     setIsWorldSheetOpen(false);
@@ -1453,7 +1454,11 @@ export default function App() {
         return;
       }
       try {
-        const res = await performStatusActionInCloud(authUser.uid, actionId);
+        const res = await performStatusActionInCloud(authUser.uid, actionId, {
+          username: ktp.username,
+          countryCode: ktp.countryCode,
+          knownHouse: playerHouse,
+        });
         if (!res.ok) {
           if (res.status) setPlayerStatus(res.status);
           if (res.reason === 'house_required') {
@@ -1468,11 +1473,22 @@ export default function App() {
         setPlayerStatus(res.status);
         const def = STATUS_ACTIONS[actionId];
         setNotice(`${def.label} berhasil! ${def.rewardSummary}.`);
-      } catch {
-        setNotice('Gagal memperbarui status. Periksa koneksi internetmu.');
+      } catch (err) {
+        let detail = err instanceof Error ? err.message : '';
+        try {
+          const parsed = JSON.parse(detail) as { error?: string };
+          if (parsed?.error) detail = parsed.error;
+        } catch {
+          // keep original message
+        }
+        setNotice(
+          detail
+            ? `Gagal memperbarui status: ${detail}`
+            : 'Gagal memperbarui status. Periksa koneksi internetmu.',
+        );
       }
     },
-    [authUser, ktp],
+    [authUser, ktp, playerHouse],
   );
 
   const handleBuyExpeditionVehicle = useCallback(
@@ -1505,7 +1521,7 @@ export default function App() {
       if (!authUser || !ktp) {
         return { ok: false, error: 'Buat KTP dulu sebelum mengambil order.' };
       }
-      if (!expeditionGarageHouse) {
+      if (!playerHouse) {
         return { ok: false, error: 'Klaim rumah dulu sebagai garasi Ekspedisi.' };
       }
       if (activeExpedition) {
@@ -1516,8 +1532,8 @@ export default function App() {
         // 1. Ambil rute OSRM (overview=simplified, geometries=polyline, timeout 8s) dengan cadangan garis lurus.
         const resolved = await resolveExpeditionRoute({
           order,
-          garageLng: expeditionGarageHouse.lng,
-          garageLat: expeditionGarageHouse.lat,
+          garageLng: playerHouse.lng,
+          garageLat: playerHouse.lat,
           currencyCode: cur,
         });
         const newTrip: ActiveExpedition = {
@@ -1541,7 +1557,7 @@ export default function App() {
         const res = await startExpeditionInCloud(authUser.uid, newTrip, {
           username: ktp.username,
           countryCode: ktp.countryCode,
-          knownHouse: expeditionGarageHouse,
+          knownHouse: playerHouse,
         });
         if (!res.ok) {
           if (res.reason === 'trip_active' && res.existingTrip) {
@@ -1580,7 +1596,7 @@ export default function App() {
         return { ok: false, error: message };
       }
     },
-    [authUser, ktp, expeditionGarageHouse, activeExpedition, walletCurrency],
+    [authUser, ktp, playerHouse, activeExpedition, walletCurrency],
   );
 
   const handleCompleteExpedition = useCallback(async () => {
@@ -1696,7 +1712,7 @@ export default function App() {
   }, []);
 
   const availableExpeditionOrderCount = useMemo(() => {
-    if (!ktp || !expeditionGarageHouse) return 0;
+    if (!ktp || !playerHouse) return 0;
     const prefix = `exp-${ktp.countryCode.toUpperCase()}-${expeditionBoardWindow}-`;
     const takenCount = getTakenOrderIds(authUser?.uid ?? null, expeditionBoardWindow).filter(
       (id) => id.startsWith(prefix),
@@ -1704,7 +1720,7 @@ export default function App() {
     return Math.max(0, EXPEDITION_ORDER_BOARD_COUNT - takenCount);
     // Recompute when active trip or sheet state changes so the badge stays in sync.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ktp, expeditionGarageHouse, authUser?.uid, expeditionBoardWindow, activeExpedition, isExpeditionOpen]);
+  }, [ktp, playerHouse, authUser?.uid, expeditionBoardWindow, activeExpedition, isExpeditionOpen]);
 
   const moodInfo = useMemo(() => getMoodInfo(playerStatus), [playerStatus]);
   const jobPlayerStatus = useMemo(
@@ -1720,7 +1736,7 @@ export default function App() {
     const wealthInfo = getWealthTitleInfo({
       walletAmount,
       walletCurrency: effectiveWalletCurrency,
-      house,
+      house: playerHouse,
       gold: progress.gold,
     });
     return buildVisibleTitlesSummary({
@@ -1736,7 +1752,7 @@ export default function App() {
     education.educationLevel,
     walletAmount,
     effectiveWalletCurrency,
-    house,
+    playerHouse,
     progress.gold,
     titleVisibility,
   ]);
@@ -1780,7 +1796,7 @@ export default function App() {
       <WorldMap
         selectedCountry={selectedCountry}
         resetTrigger={resetTrigger}
-        house={house}
+        house={playerHouse}
         otherHouses={otherHouses}
         ktpUsername={ktp?.username ?? null}
         tappedBuildingRings={tappedBuilding?.highlightRings ?? null}
@@ -1790,7 +1806,7 @@ export default function App() {
         onBuildingTap={handleBuildingTap}
         onOtherHouseTap={handleOtherHouseTap}
         onHouseLabelTap={() => {
-          if (!house) return;
+          if (!playerHouse) return;
           setIsCountryPanelOpen(false);
           setTappedBuilding(null);
           setWrongCountryName(null);
@@ -1844,7 +1860,7 @@ export default function App() {
       {/* Suggestion Preview Panel (shown after clicking "Lihat" on one of the 3 suggestion cards) */}
       <HouseSuggestionPanel
         suggestion={
-          !house &&
+          !playerHouse &&
           activeSuggestion &&
           !isHouseOpen &&
           !isWorldSheetOpen &&
@@ -1874,7 +1890,7 @@ export default function App() {
       <HouseMarkerPopup
         house={
           isHousePopupOpen &&
-          house &&
+          playerHouse &&
           !isWorldSheetOpen &&
           !isProfileOpen &&
           !isJobsOpen &&
@@ -1883,7 +1899,7 @@ export default function App() {
           !isGelarOpen &&
           !isHouseOpen &&
           !isChatOpen
-            ? house
+            ? playerHouse
             : null
         }
         onClose={() => setIsHousePopupOpen(false)}
@@ -1952,7 +1968,7 @@ export default function App() {
       {/* House Menu (Menu Rumah) */}
       <HouseSheet
         isOpen={isHouseOpen}
-        house={house}
+        house={playerHouse}
         citizenshipName={citizenshipCountry?.name ?? ktp?.countryCode ?? '-'}
         gold={progress.gold}
         diamond={progress.diamond}
@@ -1979,7 +1995,7 @@ export default function App() {
         activeSubMenu={lastProfileSubMenu}
         visibleTitlesSummary={visibleTitlesSummary}
         playerStatus={playerStatus}
-        hasHouse={Boolean(house)}
+        hasHouse={Boolean(playerHouse)}
         focusStatusTrigger={focusStatusTrigger}
         onPerformStatusAction={handlePerformStatusAction}
         onRequestKtp={() => {
@@ -2023,7 +2039,7 @@ export default function App() {
       <JobsSheet
         isOpen={isJobsOpen}
         ktp={ktp}
-        house={house}
+        house={playerHouse}
         educationLevel={education.educationLevel}
         walletCurrency={effectiveWalletCurrency}
         walletAmount={walletAmount}
@@ -2046,7 +2062,7 @@ export default function App() {
         isOpen={isExpeditionOpen}
         uid={authUser?.uid ?? null}
         ktp={ktp}
-        house={expeditionGarageHouse}
+        house={playerHouse}
         walletCurrency={effectiveWalletCurrency}
         walletAmount={walletAmount}
         ownedVehicle={expeditionVehicle}
@@ -2073,7 +2089,7 @@ export default function App() {
       <GajikuSheet
         isOpen={isGajikuOpen}
         ktp={ktp}
-        house={house}
+        house={playerHouse}
         educationLevel={education.educationLevel}
         walletCurrency={effectiveWalletCurrency}
         jobSkills={jobSkills}
@@ -2105,7 +2121,7 @@ export default function App() {
       <GelarSheet
         isOpen={isGelarOpen}
         ktp={ktp}
-        house={house}
+        house={playerHouse}
         gold={progress.gold}
         walletAmount={walletAmount}
         walletCurrency={effectiveWalletCurrency}
