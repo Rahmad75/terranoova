@@ -19,9 +19,11 @@ const MAX_VEHICLES = 10; // 8 cars + 2 motorcycles
 const MAX_BUILDING_POLYS = 2500;
 const MAX_ACTIVE_BUBBLES = 2;
 
-// Real-world dimensions & zoom rules
-const VEHICLE_LANE_OFFSET_MAJOR_M = 2.35;
-const VEHICLE_LANE_OFFSET_CITY_M = 1.85;
+// Real-world dimensions & zoom rules (strictly in geographic meters, never screen pixels)
+const VEHICLE_LANE_OFFSET_MAJOR_M = 1.6;
+const VEHICLE_LANE_OFFSET_CITY_M = 1.2;
+const VEHICLE_LANE_OFFSET_MINOR_M = 0.3;
+const VEHICLE_LANE_OFFSET_ALLEY_M = 0.1;
 const NPC_LOGICAL_HEIGHT_PX = 46; // 92px canvas at pixelRatio: 2
 const TREE_GRID_LAT_STEP = 26 / 110540; // ~26m deterministic world grid
 const MAX_MARKING_INTERSECTIONS = 16;
@@ -299,37 +301,44 @@ function getRoadHalfWidthMeters(cls: string): number {
   switch (cls) {
     case 'motorway':
     case 'trunk':
-      return 7.6;
+      return 6.4;
     case 'primary':
-      return 7.1;
+      return 5.9;
     case 'secondary':
-      return 6.8;
+      return 5.6;
     case 'tertiary':
-      return 5.4;
+      return 4.4;
     case 'residential':
-      return 4.9;
+      return 4.0;
     case 'minor':
     case 'unclassified':
-      return 2.9;
+      return 2.6;
     case 'service':
     case 'living_street':
-      return 2.2;
+      return 2.0;
     case 'pedestrian':
     case 'footway':
     case 'path':
       return 1.2;
     default:
-      return 2.8;
+      return 2.5;
   }
 }
 
 function getVehicleLaneOffsetMeters(seg?: RoadSegment | null): number {
-  if (!seg) return -VEHICLE_LANE_OFFSET_MAJOR_M;
+  if (!seg) return -VEHICLE_LANE_OFFSET_CITY_M;
   const cls = seg.roadClass;
-  const isWideMajor =
-    cls === 'motorway' || cls === 'trunk' || cls === 'primary' || cls === 'secondary';
-  // Always travel slightly to the left of the dashed centerline (opposite directions pass on opposite sides)
-  return -(isWideMajor ? VEHICLE_LANE_OFFSET_MAJOR_M : VEHICLE_LANE_OFFSET_CITY_M);
+  if (cls === 'motorway' || cls === 'trunk' || cls === 'primary' || cls === 'secondary') {
+    return -VEHICLE_LANE_OFFSET_MAJOR_M;
+  }
+  if (cls === 'tertiary' || cls === 'residential') {
+    return -VEHICLE_LANE_OFFSET_CITY_M;
+  }
+  if (cls === 'minor' || cls === 'unclassified') {
+    return -VEHICLE_LANE_OFFSET_MINOR_M;
+  }
+  // Narrow alleys / service streets stay almost dead-center on the asphalt
+  return -VEHICLE_LANE_OFFSET_ALLEY_M;
 }
 
 function sampleSegmentAtDist(

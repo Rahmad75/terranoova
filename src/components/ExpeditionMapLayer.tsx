@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import {
+  fetchExactDisplayRoutePoints,
   getExpeditionProgressState,
   getExpeditionRoutePoints,
+  haversineKm,
   type ActiveExpedition,
+  type RoutePoint,
 } from '../data/expedition';
 
 const ROUTE_SOURCE_ID = 'terranoova-expedition-route-source';
@@ -11,6 +14,11 @@ const ROUTE_CASING_LAYER_ID = 'terranoova-expedition-route-casing';
 const ROUTE_LINE_LAYER_ID = 'terranoova-expedition-route-line';
 const ROUTE_ENDPOINT_SOURCE_ID = 'terranoova-expedition-endpoints-source';
 const ROUTE_ENDPOINT_LAYER_ID = 'terranoova-expedition-endpoints';
+
+// Geographic meter lane offsets (capped strictly in meters on the ground, never screen pixels)
+const MAX_TRUCK_OFFSET_MAJOR_M = 1.6;
+const MAX_TRUCK_OFFSET_CITY_M = 1.2;
+const MAX_TRUCK_OFFSET_NARROW_M = 0.15;
 
 interface ExpeditionMapLayerProps {
   map: maplibregl.Map | null;
@@ -43,8 +51,43 @@ function removeRouteLayers(map: maplibregl.Map) {
 }
 
 /**
- * Offsets a geographic point slightly to the LEFT of the travel bearing so the truck
- * travels cleanly in the left lane of two-lane roads without modifying route data.
+ * Find the layer ID right above road asphalt/centerline and strictly below
+ * vehicles, trees, NPCs, street labels, and 3D buildings so the route lies flat on the road.
+ */
+function findRouteBeforeLayerId(map: maplibregl.Map): string | undefined {
+  const layers = map.getStyle().layers ?? [];
+  const preferredOrder = [
+    'terranoova-road-markings-layer',
+    'terranoova-vehicles-layer',
+    'terranoova-trees-layer',
+    'terranoova-npcs-layer',
+    'terranoova-player-house-extrusion',
+  ];
+  for (const id of preferredOrder) {
+    if (layers.some((l) => l.id === id)) return id;
+  }
+
+  const osm3d = layers.find(
+    (l) =>
+      l.type === 'fill-extrusion' &&
+      (('source-layer' in l && String(l['source-layer'] || '') === 'building') ||
+        l.id.startsWith('terranoova-buildings-')),
+  );
+  if (osm3d) return osm3d.id;
+
+  const roadLabel = layers.find(
+    (l) =>
+      l.type === 'symbol' &&
+      (('source-layer' in l && String(l['source-layer'] || '') === 'transportation_name') ||
+        l.id.toLowerCase().includes('road_label') ||
+        l.id.toLowerCase().includes('road-label')),
+  );
+  return roadLabel?.id;
+}
+
+/**
+ * Offsets a geographic point slightly to the LEFT of travel bearing in real-world meters.
+ * Always strictly clamped in meters (never pixel-scaled) so zooming in never exaggerates drift.
  */
 function offsetLeftOfBearing(
   lng: number,
@@ -52,19 +95,49 @@ function offsetLeftOfBearing(
   bearingDeg: number,
   offsetMeters: number,
 ): [number, number] {
-  if (offsetMeters <= 0.01) return [lng, lat];
+  const safeOffset = Math.max(0, Math.min(MAX_TRUCK_OFFSET_MAJOR_M, offsetMeters));
+  if (safeOffset <= 0.05) return [lng, lat];
   const leftRad = ((bearingDeg - 90) * Math.PI) / 180;
-  const dx = Math.sin(leftRad) * offsetMeters;
-  const dy = Math.cos(leftRad) * offsetMeters;
+  const dx = Math.sin(leftRad) * safeOffset;
+  const dy = Math.cos(leftRad) * safeOffset;
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
   return [lng + dx / (111320 * cosLat), lat + dy / 110540];
 }
 
-function getTruckLaneOffsetForZoom(zoom: number): number {
-  if (zoom < 13.8) return 0;
-  if (zoom >= 15.5) return 2.35;
-  const t = (zoom - 13.8) / (15.5 - 13.8);
-  return 2.35 * t;
+/**
+ * Returns geographic-meter left-lane offset matched to the actual road class beneath the truck.
+ * Narrow alleys and service streets shrink to nearly zero so the truck stays inside the asphalt.
+ */
+function getTruckLaneOffsetMeters(map: maplibregl.Map, lng: number, lat: number): number {
+  const zoom = map.getZoom();
+  if (zoom < 14.5) return 0;
+
+  try {
+    if (map.getLayer('terranoova-road-asphalt')) {
+      const pt = map.project([lng, lat]);
+      const hit = map.queryRenderedFeatures(
+        [
+          [pt.x - 10, pt.y - 10],
+          [pt.x + 10, pt.y + 10],
+        ],
+        { layers: ['terranoova-road-asphalt'] },
+      );
+      if (hit.length > 0) {
+        const cls = String((hit[0].properties as Record<string, unknown> | undefined)?.class || '');
+        if (cls === 'motorway' || cls === 'trunk' || cls === 'primary' || cls === 'secondary') {
+          return MAX_TRUCK_OFFSET_MAJOR_M;
+        }
+        if (cls === 'tertiary' || cls === 'residential') {
+          return MAX_TRUCK_OFFSET_CITY_M;
+        }
+        // Narrow streets / service / living_street / alleys stay nearly centered on asphalt
+        return MAX_TRUCK_OFFSET_NARROW_M;
+      }
+    }
+  } catch {
+    // ignore transient query error during style transitions
+  }
+  return MAX_TRUCK_OFFSET_CITY_M;
 }
 
 function buildTruckMarkerElement(username: string): {
@@ -110,6 +183,10 @@ export function ExpeditionMapLayer({
   const tripRef = useRef(trip);
   tripRef.current = trip;
   const lastFlownTripKeyRef = useRef<string | null>(null);
+  const displayRouteRef = useRef<{ tripKey: string; points: RoutePoint[] | null }>({
+    tripKey: '',
+    points: null,
+  });
   const visualClockRef = useRef<{ tripKey: string; elapsedMs: number; lastTickMs: number }>({
     tripKey: '',
     elapsedMs: 0,
@@ -130,13 +207,27 @@ export function ExpeditionMapLayer({
     };
   }, [map]);
 
-  // Draw orange route polyline and endpoint dots
+  // Draw ONE crisp orange route line flat on top of asphalt, upgraded in-memory to full OSRM road geometry
   useEffect(() => {
     if (!map) return;
+    let cancelled = false;
+
+    const getActiveDisplayPoints = (currentTrip: ActiveExpedition): RoutePoint[] => {
+      const tripKey = `${currentTrip.orderId ?? ''}-${currentTrip.startedAt}`;
+      if (
+        displayRouteRef.current.tripKey === tripKey &&
+        displayRouteRef.current.points &&
+        displayRouteRef.current.points.length >= 2
+      ) {
+        return displayRouteRef.current.points;
+      }
+      return getExpeditionRoutePoints(currentTrip);
+    };
 
     const syncRoute = () => {
-      const routePoints = trip ? getExpeditionRoutePoints(trip) : [];
-      if (!trip || routePoints.length < 2) {
+      const currentTrip = tripRef.current;
+      const routePoints = currentTrip ? getActiveDisplayPoints(currentTrip) : [];
+      if (!currentTrip || routePoints.length < 2) {
         removeRouteLayers(map);
         return;
       }
@@ -175,33 +266,41 @@ export function ExpeditionMapLayer({
       };
 
       try {
+        // Ensure legacy white casing layer is always removed so only ONE orange line renders
+        if (map.getLayer(ROUTE_CASING_LAYER_ID)) {
+          map.removeLayer(ROUTE_CASING_LAYER_ID);
+        }
+
+        const beforeId = findRouteBeforeLayerId(map);
+
         const existingSrc = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
         if (existingSrc) {
           existingSrc.setData(lineGeoJson);
         } else {
           map.addSource(ROUTE_SOURCE_ID, { type: 'geojson', data: lineGeoJson });
-          map.addLayer({
-            id: ROUTE_CASING_LAYER_ID,
-            type: 'line',
-            source: ROUTE_SOURCE_ID,
-            layout: { 'line-cap': 'round', 'line-join': 'round' },
-            paint: {
-              'line-color': '#ffffff',
-              'line-width': 8,
-              'line-opacity': 0.85,
+          map.addLayer(
+            {
+              id: ROUTE_LINE_LAYER_ID,
+              type: 'line',
+              source: ROUTE_SOURCE_ID,
+              layout: { 'line-cap': 'round', 'line-join': 'round' },
+              paint: {
+                'line-color': '#f97316',
+                'line-width': [
+                  'interpolate',
+                  ['linear'],
+                  ['zoom'],
+                  8, 2.5,
+                  12, 3.2,
+                  16, 3.8,
+                  18, 4.6,
+                  20, 5.5,
+                ],
+                'line-opacity': 0.92,
+              },
             },
-          });
-          map.addLayer({
-            id: ROUTE_LINE_LAYER_ID,
-            type: 'line',
-            source: ROUTE_SOURCE_ID,
-            layout: { 'line-cap': 'round', 'line-join': 'round' },
-            paint: {
-              'line-color': '#f97316',
-              'line-width': 4.5,
-              'line-opacity': 0.96,
-            },
-          });
+            beforeId,
+          );
         }
 
         const existingEnd = map.getSource(ROUTE_ENDPOINT_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
@@ -209,17 +308,26 @@ export function ExpeditionMapLayer({
           existingEnd.setData(endpointsGeoJson);
         } else {
           map.addSource(ROUTE_ENDPOINT_SOURCE_ID, { type: 'geojson', data: endpointsGeoJson });
-          map.addLayer({
-            id: ROUTE_ENDPOINT_LAYER_ID,
-            type: 'circle',
-            source: ROUTE_ENDPOINT_SOURCE_ID,
-            paint: {
-              'circle-radius': 6,
-              'circle-color': ['match', ['get', 'kind'], 'from', '#10b981', '#dc2626'],
-              'circle-stroke-width': 2.5,
-              'circle-stroke-color': '#ffffff',
+          map.addLayer(
+            {
+              id: ROUTE_ENDPOINT_LAYER_ID,
+              type: 'circle',
+              source: ROUTE_ENDPOINT_SOURCE_ID,
+              paint: {
+                'circle-radius': 5.5,
+                'circle-color': ['match', ['get', 'kind'], 'from', '#10b981', '#dc2626'],
+                'circle-stroke-width': 2,
+                'circle-stroke-color': '#ffffff',
+              },
             },
-          });
+            beforeId,
+          );
+        }
+
+        // Keep route strictly flat on asphalt below vehicles, trees, NPCs, labels, and 3D buildings
+        if (beforeId) {
+          if (map.getLayer(ROUTE_LINE_LAYER_ID)) map.moveLayer(ROUTE_LINE_LAYER_ID, beforeId);
+          if (map.getLayer(ROUTE_ENDPOINT_LAYER_ID)) map.moveLayer(ROUTE_ENDPOINT_LAYER_ID, beforeId);
         }
       } catch {
         // Style might still be reloading
@@ -240,7 +348,31 @@ export function ExpeditionMapLayer({
     map.on('style.load', syncRoute);
     map.on('styledata', ensureRouteSynced);
 
+    // Fetch a single full-resolution OSRM road line in-memory for the active trip (no Firestore writes!)
+    if (trip) {
+      const tripKey = `${trip.orderId ?? ''}-${trip.startedAt}`;
+      const rawPoints = getExpeditionRoutePoints(trip);
+      if (
+        displayRouteRef.current.tripKey !== tripKey &&
+        rawPoints.length >= 2
+      ) {
+        const startPt = rawPoints[0];
+        const endPt = rawPoints[rawPoints.length - 1];
+        displayRouteRef.current = { tripKey, points: null };
+        if (haversineKm(startPt.lng, startPt.lat, endPt.lng, endPt.lat) >= 0.05) {
+          void fetchExactDisplayRoutePoints(startPt, endPt).then((exactPts) => {
+            if (cancelled || !exactPts || exactPts.length < 2) return;
+            displayRouteRef.current = { tripKey, points: exactPts };
+            syncRoute();
+          });
+        }
+      }
+    } else {
+      displayRouteRef.current = { tripKey: '', points: null };
+    }
+
     return () => {
+      cancelled = true;
       map.off('load', syncRoute);
       map.off('style.load', syncRoute);
       map.off('styledata', ensureRouteSynced);
@@ -248,7 +380,7 @@ export function ExpeditionMapLayer({
     };
   }, [map, trip]);
 
-  // Animate upright red truck marker along left lane of the route without restarting active orders
+  // Animate upright red truck marker along the exact road line with capped geographic left-lane offset
   useEffect(() => {
     const routePoints = trip ? getExpeditionRoutePoints(trip) : [];
     if (!map || !trip || routePoints.length < 2) {
@@ -290,8 +422,11 @@ export function ExpeditionMapLayer({
         currentTrip.startedAt + totalMs,
         currentTrip.startedAt + clk.elapsedMs,
       );
-      const pos = getExpeditionProgressState(currentTrip, effectiveNow);
-      const laneOffsetM = getTruckLaneOffsetForZoom(map.getZoom());
+      const activeKey = `${currentTrip.orderId ?? ''}-${currentTrip.startedAt}`;
+      const overridePts =
+        displayRouteRef.current.tripKey === activeKey ? displayRouteRef.current.points : null;
+      const pos = getExpeditionProgressState(currentTrip, effectiveNow, overridePts);
+      const laneOffsetM = getTruckLaneOffsetMeters(map, pos.lng, pos.lat);
       const [lng, lat] = offsetLeftOfBearing(pos.lng, pos.lat, pos.bearingDeg, laneOffsetM);
       return { ...pos, lng, lat };
     };
@@ -355,7 +490,9 @@ export function ExpeditionMapLayer({
     const isNewTrip = lastFlownTripKeyRef.current !== tripKey;
     if (!isFollowing && !isNewTrip) return;
 
-    const pos = getExpeditionProgressState(trip, Date.now());
+    const overridePts =
+      displayRouteRef.current.tripKey === tripKey ? displayRouteRef.current.points : null;
+    const pos = getExpeditionProgressState(trip, Date.now(), overridePts);
     if (!Number.isFinite(pos.lng) || !Number.isFinite(pos.lat) || (pos.lng === 0 && pos.lat === 0)) {
       return;
     }

@@ -477,7 +477,7 @@ async function fetchOsrmSegment(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const url = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=simplified&geometries=polyline`;
+    const url = `https://router.project-osrm.org/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=polyline`;
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) return null;
     const data = (await res.json()) as {
@@ -501,6 +501,19 @@ async function fetchOsrmSegment(
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+/**
+ * Fetches a single full-resolution OSRM driving line strictly for visual display on the map
+ * (does not alter Firestore trip data, startedAt, durationSec, distance, or payout).
+ */
+export async function fetchExactDisplayRoutePoints(
+  start: RoutePoint,
+  end: RoutePoint,
+): Promise<RoutePoint[] | null> {
+  const res = await fetchOsrmSegment(start.lng, start.lat, end.lng, end.lat, OSRM_TIMEOUT_MS);
+  if (!res || res.points.length < 2) return null;
+  return res.points;
 }
 
 export async function resolveExpeditionRoute(params: {
@@ -612,6 +625,7 @@ function computeBearingDeg(lng1: number, lat1: number, lng2: number, lat2: numbe
 export function getExpeditionProgressState(
   trip: ActiveExpedition,
   nowMs: number = Date.now(),
+  overridePoints?: RoutePoint[] | null,
 ): ExpeditionPositionState {
   const totalMs = Math.max(1000, trip.durationSec * 1000);
   const elapsedMs = Math.max(0, nowMs - trip.startedAt);
@@ -620,7 +634,10 @@ export function getExpeditionProgressState(
   const remainingKm = Math.max(0, Math.round(trip.deliveryKm * (1 - progress) * 10) / 10);
   const isFinished = progress >= 1;
 
-  const pts = getExpeditionRoutePoints(trip);
+  const pts =
+    overridePoints && overridePoints.length >= 2
+      ? overridePoints
+      : getExpeditionRoutePoints(trip);
   if (!pts || pts.length === 0) {
     return { progress, lng: 0, lat: 0, bearingDeg: 0, remainingKm, remainingMs, isFinished };
   }

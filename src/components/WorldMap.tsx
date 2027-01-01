@@ -647,7 +647,7 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
     ];
 
     try {
-      // 1. Cream-white road edge casing (widened for major & city 2-lane roads; alleys stay narrow)
+      // 1. Soft cream road edge casing (slightly slimmer major & city 2-lane roads; alleys stay narrow)
       map.addLayer(
         {
           id: 'terranoova-road-casing',
@@ -661,22 +661,22 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
             'line-join': 'round',
           },
           paint: {
-            'line-color': '#f5efe4',
+            'line-color': '#f7f3eb',
             'line-width': [
               'interpolate',
               ['exponential', 2],
               ['zoom'],
-              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 9.5, ['tertiary', 'residential'], 7, 2.5],
-              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 22, ['tertiary', 'residential'], 16.5, 5.5],
-              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 54, ['tertiary', 'residential'], 40, 13],
-              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 110, ['tertiary', 'residential'], 84, 26],
+              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 8, ['tertiary', 'residential'], 6.5, 2.5],
+              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 18.5, ['tertiary', 'residential'], 14, 5.5],
+              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 44, ['tertiary', 'residential'], 33.5, 13],
+              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 92, ['tertiary', 'residential'], 70, 26],
             ],
           },
         },
         insertBeforeRoads,
       );
 
-      // 2. Warm gray asphalt (#8a8f98) — widened 2-lane major & city roads; alleys stay narrow
+      // 2. Lighter soft-gray asphalt (#a6afb9) — balanced 2-lane width so roads don't dominate the bright map
       map.addLayer(
         {
           id: 'terranoova-road-asphalt',
@@ -690,15 +690,15 @@ function ensure3DBuildingsLayer(map: maplibregl.Map): void {
             'line-join': 'round',
           },
           paint: {
-            'line-color': '#8a8f98',
+            'line-color': '#a6afb9',
             'line-width': [
               'interpolate',
               ['exponential', 2],
               ['zoom'],
-              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 7, ['tertiary', 'residential'], 5, 1.5],
-              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 18, ['tertiary', 'residential'], 13, 4],
-              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 46, ['tertiary', 'residential'], 34, 10],
-              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 96, ['tertiary', 'residential'], 72, 22],
+              14, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 6, ['tertiary', 'residential'], 4.5, 1.5],
+              16, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 15, ['tertiary', 'residential'], 11, 4],
+              18, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 38, ['tertiary', 'residential'], 28, 10],
+              20, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary'], 80, ['tertiary', 'residential'], 60, 22],
             ],
           },
         },
