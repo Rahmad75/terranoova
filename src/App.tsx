@@ -60,6 +60,7 @@ import {
   type JobSkillsMap,
 } from './data/jobs';
 import {
+  buildVisibleTitlesMap,
   buildVisibleTitlesSummary,
   DEFAULT_TITLE_VISIBILITY,
   getEducationTitleInfo,
@@ -234,6 +235,7 @@ export default function App() {
     currency: string;
   } | null>(null);
   const dailyAutoOpenedForUidRef = useRef<string | null>(null);
+  const lastSyncedPublicProfileSigRef = useRef<string | null>(null);
   const [focusStatusTrigger, setFocusStatusTrigger] = useState(0);
   const [expeditionVehicle, setExpeditionVehicle] = useState<ExpeditionVehicleId | null>(null);
   const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
@@ -348,6 +350,7 @@ export default function App() {
         setIsDailyRewardOpen(false);
         setLastDailyClaimInfo(null);
         dailyAutoOpenedForUidRef.current = null;
+        lastSyncedPublicProfileSigRef.current = null;
         setFocusStatusTrigger(0);
         setExpeditionVehicle(null);
         setExpeditionTotalOrders(0);
@@ -2222,8 +2225,10 @@ export default function App() {
     [playerStatus.energy, moodInfo.value],
   );
 
-  const visibleTitlesSummary = useMemo(() => {
-    if (!ktp) return null;
+  const { visibleTitlesSummary, publicOwnerTitles } = useMemo(() => {
+    if (!ktp) {
+      return { visibleTitlesSummary: null, publicOwnerTitles: {} };
+    }
     const officeInfo = getOfficeTitleInfo();
     const jobInfo = getHighestJobTitleInfo(jobSkills);
     const eduInfo = getEducationTitleInfo(education.educationLevel);
@@ -2233,13 +2238,22 @@ export default function App() {
       house: playerHouse,
       gold: progress.gold,
     });
-    return buildVisibleTitlesSummary({
-      visibility: titleVisibility,
-      officeLabel: officeInfo.name,
-      jobTitleLabel: jobInfo.titleLabel,
-      educationLabel: eduInfo.name,
-      wealthLabel: wealthInfo.name,
-    });
+    return {
+      visibleTitlesSummary: buildVisibleTitlesSummary({
+        visibility: titleVisibility,
+        officeLabel: officeInfo.name,
+        jobTitleLabel: jobInfo.titleLabel,
+        educationLabel: eduInfo.name,
+        wealthLabel: wealthInfo.name,
+      }),
+      publicOwnerTitles: buildVisibleTitlesMap({
+        visibility: titleVisibility,
+        officeLabel: officeInfo.name,
+        jobTitleLabel: jobInfo.titleLabel,
+        educationLabel: eduInfo.name,
+        wealthLabel: wealthInfo.name,
+      }),
+    };
   }, [
     ktp,
     jobSkills,
@@ -2250,6 +2264,50 @@ export default function App() {
     progress.gold,
     titleVisibility,
   ]);
+
+  const publicProfileSyncSignature = useMemo(() => {
+    if (!authUser || !ktp || !playerHouse) return null;
+    return JSON.stringify({
+      uid: authUser.uid,
+      u: ktp.username,
+      c: ktp.countryCode,
+      a: ktp.avatarId,
+      lv: progress.level,
+      hlv: playerHouse.level,
+      hs: playerHouse.status ?? 'tidak_dijual',
+      hp: playerHouse.price ?? null,
+      hc: playerHouse.cityName,
+      vt: publicOwnerTitles,
+    });
+  }, [authUser, ktp, playerHouse, progress.level, publicOwnerTitles]);
+
+  // Sinkronkan data publik pemilik (avatar, level, negara KTP, gelar yang ditampilkan,
+  // serta nama gelar kekayaan saja — tanpa saldo/email) saat login & saat berubah.
+  useEffect(() => {
+    if (!authUser || !ktp || !playerHouse || profileLoading || !publicProfileSyncSignature) return;
+    if (lastSyncedPublicProfileSigRef.current === publicProfileSyncSignature) return;
+
+    const uid = authUser.uid;
+    const currentKtp = ktp;
+    const currentHouse = playerHouse;
+    const currentLevel = progress.level;
+    const currentTitles = publicOwnerTitles;
+    const sig = publicProfileSyncSignature;
+
+    const timer = window.setTimeout(() => {
+      void syncPublicHouseToCloud(uid, currentKtp, currentHouse, {
+        avatarId: currentKtp.avatarId,
+        level: currentLevel,
+        visibleTitles: currentTitles,
+      })
+        .then(() => {
+          lastSyncedPublicProfileSigRef.current = sig;
+        })
+        .catch(() => {});
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [authUser, ktp, playerHouse, profileLoading, publicProfileSyncSignature, progress.level, publicOwnerTitles]);
 
   const hasBuildingPopup = Boolean(tappedBuilding || wrongCountryName);
 

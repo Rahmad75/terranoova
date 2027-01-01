@@ -60,7 +60,9 @@ import {
 } from '../data/education';
 import {
   DEFAULT_TITLE_VISIBILITY,
+  sanitizePublicOwnerVisibleTitles,
   sanitizeTitleVisibility,
+  type PublicOwnerVisibleTitles,
   type TitleVisibility,
 } from '../data/titles';
 import {
@@ -150,6 +152,9 @@ export interface CloudFirstHouse {
 export interface PublicHouse {
   ownerUid: string;
   ownerUsername: string;
+  ownerAvatarId?: string;
+  ownerLevel?: number;
+  ownerVisibleTitles?: PublicOwnerVisibleTitles;
   ownerCitizenshipCode: string;
   ownerCitizenshipName: string;
   countryCode: string;
@@ -169,6 +174,9 @@ export interface PublicHouse {
 interface CloudPublicHouseDoc {
   ownerUid: string;
   ownerUsername: string;
+  ownerAvatarId?: string;
+  ownerLevel?: number;
+  ownerVisibleTitles?: Record<string, unknown>;
   ownerCitizenshipCode: string;
   ownerCitizenshipName: string;
   countryCode: string;
@@ -2533,10 +2541,17 @@ export function publicHouseToPlayerHouse(other: PublicHouse): PlayerHouse {
   };
 }
 
+export interface PublicOwnerProfilePayload {
+  avatarId: string;
+  level: number;
+  visibleTitles: PublicOwnerVisibleTitles;
+}
+
 export async function syncPublicHouseToCloud(
   uid: string,
   ktp: PlayerKtp,
   house: PlayerHouse,
+  publicProfile?: PublicOwnerProfilePayload,
 ): Promise<void> {
   const points = serializeRing(house.footprintRing);
   if (points.length < 3) return;
@@ -2587,10 +2602,29 @@ export async function syncPublicHouseToCloud(
     payload.streetAddress = truncate(house.streetAddress, 160);
   }
 
-  // Strictly NO email or ktpNumber in publicHouses!
+  if (publicProfile) {
+    const safeAvatarId = /^[a-zA-Z0-9_\-]+$/.test(publicProfile.avatarId)
+      ? truncate(publicProfile.avatarId, 32, 'av-01')
+      : 'av-01';
+    payload.ownerAvatarId = safeAvatarId;
+    payload.ownerLevel = clamp(
+      Math.floor(Number.isFinite(publicProfile.level) ? publicProfile.level : 1),
+      1,
+      10000,
+    );
+    payload.ownerVisibleTitles = sanitizePublicOwnerVisibleTitles(publicProfile.visibleTitles);
+  }
+
+  // Strictly NO email, ktpNumber, walletAmount, gold, diamond, or house value in publicHouses!
   const path = `publicHouses/${uid}`;
   try {
-    await setDoc(doc(db, 'publicHouses', uid), payload, { merge: true });
+    // When publicProfile is provided, write the complete document without nested-map merge
+    // so any title category toggled OFF by the owner is completely deleted from Firestore.
+    if (publicProfile) {
+      await setDoc(doc(db, 'publicHouses', uid), payload);
+    } else {
+      await setDoc(doc(db, 'publicHouses', uid), payload, { merge: true });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2633,6 +2667,15 @@ export async function loadPublicHouses(excludeUid?: string): Promise<PublicHouse
       houses.push({
         ownerUid,
         ownerUsername: data.ownerUsername,
+        ownerAvatarId:
+          typeof data.ownerAvatarId === 'string' && /^[a-zA-Z0-9_\-]+$/.test(data.ownerAvatarId)
+            ? data.ownerAvatarId
+            : undefined,
+        ownerLevel:
+          typeof data.ownerLevel === 'number' && Number.isFinite(data.ownerLevel)
+            ? clamp(Math.floor(data.ownerLevel), 1, 10000)
+            : undefined,
+        ownerVisibleTitles: sanitizePublicOwnerVisibleTitles(data.ownerVisibleTitles),
         ownerCitizenshipCode: (data.ownerCitizenshipCode || data.countryCode).toUpperCase(),
         ownerCitizenshipName: data.ownerCitizenshipName || data.countryName || data.countryCode,
         countryCode: data.countryCode.toUpperCase(),

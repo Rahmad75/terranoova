@@ -351,6 +351,18 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPublicOwnerVisibleTitles(vt) {
+      return vt is map
+        && vt.size() <= 6
+        && vt.keys().hasOnly(['jabatan', 'pekerjaan', 'pendidikan', 'kekayaan', 'premium', 'landmark'])
+        && (!('jabatan' in vt) || (vt.jabatan is string && vt.jabatan.size() >= 1 && vt.jabatan.size() <= 80))
+        && (!('pekerjaan' in vt) || (vt.pekerjaan is string && vt.pekerjaan.size() >= 1 && vt.pekerjaan.size() <= 80))
+        && (!('pendidikan' in vt) || (vt.pendidikan is string && vt.pendidikan.size() >= 1 && vt.pendidikan.size() <= 80))
+        && (!('kekayaan' in vt) || (vt.kekayaan is string && vt.kekayaan.size() >= 1 && vt.kekayaan.size() <= 80))
+        && (!('premium' in vt) || (vt.premium is string && vt.premium.size() >= 1 && vt.premium.size() <= 80))
+        && (!('landmark' in vt) || (vt.landmark is string && vt.landmark.size() >= 1 && vt.landmark.size() <= 80));
+    }
+
     function isValidPublicHouse(h) {
       return h is map
         && h.keys().hasAll([
@@ -374,6 +386,9 @@ service cloud.firestore {
         && h.keys().hasOnly([
           'ownerUid',
           'ownerUsername',
+          'ownerAvatarId',
+          'ownerLevel',
+          'ownerVisibleTitles',
           'ownerCitizenshipCode',
           'ownerCitizenshipName',
           'countryCode',
@@ -393,6 +408,9 @@ service cloud.firestore {
         && isValidId(h.ownerUid)
         && h.ownerUid == request.auth.uid
         && isValidUsername(h.ownerUsername)
+        && (!('ownerAvatarId' in h) || (h.ownerAvatarId is string && h.ownerAvatarId.size() >= 1 && h.ownerAvatarId.size() <= 32 && h.ownerAvatarId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (!('ownerLevel' in h) || (h.ownerLevel is int && h.ownerLevel >= 1 && h.ownerLevel <= 10000))
+        && (!('ownerVisibleTitles' in h) || isValidPublicOwnerVisibleTitles(h.ownerVisibleTitles))
         && h.ownerCitizenshipCode is string && h.ownerCitizenshipCode.size() >= 2 && h.ownerCitizenshipCode.size() <= 3 && h.ownerCitizenshipCode.matches('^[A-Z]{2,3}$')
         && h.ownerCitizenshipName is string && h.ownerCitizenshipName.size() >= 1 && h.ownerCitizenshipName.size() <= 100
         && h.countryCode is string && h.countryCode.size() >= 2 && h.countryCode.size() <= 3 && h.countryCode.matches('^[A-Z]{2,3}$')
@@ -658,6 +676,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'ownerUsername',
+          'ownerAvatarId',
+          'ownerLevel',
+          'ownerVisibleTitles',
           'ownerCitizenshipCode',
           'ownerCitizenshipName',
           'countryCode',

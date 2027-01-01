@@ -243,6 +243,21 @@
           "pattern": "^[A-Za-z0-9_]{3,20}$",
           "description": "Public display username of the owner."
         },
+        "ownerAvatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional public avatar identifier of the owner."
+        },
+        "ownerLevel": {
+          "type": "integer",
+          "description": "Optional public player level of the owner (1..10000)."
+        },
+        "ownerVisibleTitles": {
+          "type": "object",
+          "description": "Optional map of owner titles toggled ON for others ({ jabatan?, pekerjaan?, pendidikan?, kekayaan?, premium?, landmark? }). Contains title names only — never exact wallet, house value, or gold balances."
+        },
         "ownerCitizenshipCode": {
           "type": "string",
           "minLength": 2,

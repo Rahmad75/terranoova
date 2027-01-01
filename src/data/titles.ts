@@ -324,3 +324,65 @@ export function buildVisibleTitlesSummary(params: {
   // Premium dan Gelar Landmark belum dimiliki pemain saat ini
   return parts.length > 0 ? parts.join(' · ') : null;
 }
+
+export type PublicOwnerVisibleTitles = Partial<Record<TitleVisibilityKey, string>>;
+
+const VALID_VISIBLE_TITLE_KEYS: ReadonlyArray<TitleVisibilityKey> = [
+  'jabatan',
+  'pekerjaan',
+  'pendidikan',
+  'kekayaan',
+  'premium',
+  'landmark',
+];
+
+export function sanitizePublicOwnerVisibleTitles(raw: unknown): PublicOwnerVisibleTitles {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const source = raw as Record<string, unknown>;
+  const clean: PublicOwnerVisibleTitles = {};
+  for (const key of VALID_VISIBLE_TITLE_KEYS) {
+    const val = source[key];
+    if (typeof val === 'string') {
+      const trimmed = val.trim().slice(0, 80);
+      if (trimmed.length > 0) {
+        clean[key] = trimmed;
+      }
+    }
+  }
+  return clean;
+}
+
+export function buildVisibleTitlesMap(params: {
+  visibility: TitleVisibility;
+  officeLabel: string;
+  jobTitleLabel: string | null;
+  educationLabel: string;
+  wealthLabel: string;
+  premiumLabel?: string | null;
+  landmarkLabel?: string | null;
+}): PublicOwnerVisibleTitles {
+  const result: PublicOwnerVisibleTitles = {};
+  if (params.visibility.jabatan && params.officeLabel.trim()) {
+    result.jabatan = params.officeLabel.trim().slice(0, 80);
+  }
+  if (params.visibility.pekerjaan && params.jobTitleLabel && params.jobTitleLabel.trim()) {
+    result.pekerjaan = params.jobTitleLabel.trim().slice(0, 80);
+  }
+  if (params.visibility.pendidikan && params.educationLabel.trim()) {
+    result.pendidikan = params.educationLabel.trim().slice(0, 80);
+  }
+  if (params.visibility.kekayaan && params.wealthLabel.trim()) {
+    // Hanya nama gelar kekayaan — tidak pernah mengirim saldo Dompet, nilai Rumah, atau Gold.
+    result.kekayaan = params.wealthLabel.trim().slice(0, 80);
+  }
+  if (params.visibility.premium && params.premiumLabel && params.premiumLabel.trim()) {
+    result.premium = params.premiumLabel.trim().slice(0, 80);
+  }
+  if (params.visibility.landmark && params.landmarkLabel && params.landmarkLabel.trim()) {
+    result.landmark = params.landmarkLabel.trim().slice(0, 80);
+  }
+  return result;
+}
+

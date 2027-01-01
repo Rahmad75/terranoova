@@ -1,7 +1,25 @@
 import { useEffect } from 'react';
-import { Globe, Home, Lock, MapPin, Ruler, Tag, X } from 'lucide-react';
+import {
+  Briefcase,
+  Coins,
+  Crown,
+  Globe,
+  GraduationCap,
+  Home,
+  Landmark,
+  Lock,
+  MapPin,
+  Ruler,
+  Shield,
+  Tag,
+  X,
+} from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
 import { getHouseLevelDef } from '../data/houseLevels';
+import {
+  TITLE_VISIBILITY_CHIPS,
+  type TitleVisibilityKey,
+} from '../data/titles';
 import {
   getSafeHouseAreaM2,
   publicHouseToPlayerHouse,
@@ -10,11 +28,54 @@ import {
 import { getHouseStatusLabel } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
 import { HouseExternalLinks } from './HouseMapLinks';
+import { PlayerAvatar } from './PlayerAvatar';
 
 interface OtherHousePanelProps {
   house: PublicHouse | null;
   onClose: () => void;
 }
+
+const TITLE_STYLE: Record<
+  TitleVisibilityKey,
+  { bg: string; border: string; text: string; Icon: typeof Shield }
+> = {
+  jabatan: {
+    bg: 'bg-sky-50',
+    border: 'border-sky-200',
+    text: 'text-sky-800',
+    Icon: Shield,
+  },
+  pekerjaan: {
+    bg: 'bg-teal-50',
+    border: 'border-teal-200',
+    text: 'text-teal-800',
+    Icon: Briefcase,
+  },
+  pendidikan: {
+    bg: 'bg-indigo-50',
+    border: 'border-indigo-200',
+    text: 'text-indigo-800',
+    Icon: GraduationCap,
+  },
+  kekayaan: {
+    bg: 'bg-amber-50',
+    border: 'border-amber-200',
+    text: 'text-amber-900',
+    Icon: Coins,
+  },
+  premium: {
+    bg: 'bg-fuchsia-50',
+    border: 'border-fuchsia-200',
+    text: 'text-fuchsia-800',
+    Icon: Crown,
+  },
+  landmark: {
+    bg: 'bg-emerald-50',
+    border: 'border-emerald-200',
+    text: 'text-emerald-800',
+    Icon: Landmark,
+  },
+};
 
 export function OtherHousePanel({ house, onClose }: OtherHousePanelProps) {
   useEffect(() => {
@@ -36,35 +97,91 @@ export function OtherHousePanel({ house, onClose }: OtherHousePanelProps) {
   const statusLabel = getHouseStatusLabel(house.status);
   const asPlayerHouse = publicHouseToPlayerHouse(house);
 
+  const visibleTitles = house.ownerVisibleTitles ?? {};
+  const shownTitleEntries = TITLE_VISIBILITY_CHIPS.map((chip) => ({
+    key: chip.key,
+    label: chip.label,
+    value: visibleTitles[chip.key]?.trim() || null,
+  })).filter((item): item is { key: TitleVisibilityKey; label: string; value: string } =>
+    Boolean(item.value),
+  );
+
   return (
     <div
       role="dialog"
       aria-label={`Rumah milik ${house.ownerUsername}`}
-      className="fixed bottom-[calc(88px+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md rounded-3xl bg-white/97 backdrop-blur-md border border-sky-100 shadow-[0_14px_38px_rgba(15,23,42,0.16)] p-4 space-y-3 animate-sheet-up"
+      className="fixed bottom-[calc(88px+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md max-h-[calc(100dvh-160px)] overflow-y-auto rounded-3xl bg-white/97 backdrop-blur-md border border-sky-100 shadow-[0_14px_38px_rgba(15,23,42,0.16)] p-4 space-y-3 animate-sheet-up"
     >
-      {/* Header: owner badge + house name/level + close */}
-      <div className="flex items-start justify-between gap-2.5">
-        <div className="min-w-0 space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-100 border border-sky-200 text-sky-800 text-[11px] font-extrabold max-w-full">
-            <Home className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-            <span className="truncate">Milik {house.ownerUsername}</span>
+      {/* Kartu Profil Pemilik */}
+      <div className="rounded-2xl bg-gradient-to-br from-sky-50/90 via-white to-teal-50/70 border border-sky-200/70 p-3 space-y-2.5">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="shrink-0 rounded-full ring-2 ring-white shadow-sm">
+              <PlayerAvatar avatarId={house.ownerAvatarId || 'av-01'} className="w-12 h-12" />
+            </div>
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[15px] font-black text-slate-900 truncate leading-tight">
+                  {house.ownerUsername}
+                </span>
+                {typeof house.ownerLevel === 'number' && house.ownerLevel >= 1 && (
+                  <span className="px-2 py-0.5 rounded-lg bg-teal-600 text-white text-[10px] font-black tabular-nums shrink-0">
+                    Lv.{house.ownerLevel}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11.5px] font-bold text-slate-600 truncate">
+                {ownerCountry
+                  ? `${ownerCountry.flag} ${ownerCountry.name}`
+                  : house.ownerCitizenshipName}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-[16px] font-extrabold text-slate-900 leading-snug">
-              {def.name} Lv.{house.level}
-            </h3>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup panel rumah pemain lain"
+            className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-white/90 transition-colors shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Tutup panel rumah pemain lain"
-          className="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        {/* Gelar yang ditampilkan pemilik */}
+        {shownTitleEntries.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {shownTitleEntries.map((item) => {
+              const style = TITLE_STYLE[item.key];
+              const Icon = style.Icon;
+              return (
+                <div
+                  key={item.key}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-[10.5px] font-extrabold leading-tight max-w-full ${style.bg} ${style.border} ${style.text}`}
+                  title={item.label}
+                >
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span className="opacity-70 font-bold">{item.label}:</span>
+                  <span className="truncate">{item.value}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[10.5px] font-semibold text-slate-400 pt-0.5">
+            Tidak ada gelar yang ditampilkan pemilik.
+          </p>
+        )}
+      </div>
+
+      {/* House name & level */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <div className="inline-flex items-center gap-1.5 min-w-0">
+          <Home className="w-4 h-4 text-sky-600 shrink-0" />
+          <h3 className="text-[15.5px] font-extrabold text-slate-900 leading-snug truncate">
+            {def.name} Lv.{house.level}
+          </h3>
+        </div>
       </div>
 
       {/* Key details grid (bright daylight Terranoova cards) */}
