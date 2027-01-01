@@ -98,6 +98,14 @@ import {
   type PlayerInventory,
   type ShopItemId,
 } from '../data/shop';
+import {
+  computeNextDailyRewardState,
+  DEFAULT_DAILY_REWARD_STATE,
+  getDailyRewardLocalAmount,
+  getLocalDateKey,
+  sanitizeDailyRewardState,
+  type DailyRewardState,
+} from '../data/dailyReward';
 import { computeRingAreaM2, computeRingCentroid } from './polygonArea';
 import { AVATAR_OPTIONS } from '../components/PlayerAvatar';
 
@@ -211,6 +219,7 @@ export interface CloudUserDoc {
   expedition?: CloudExpeditionDoc | ActiveExpedition | null;
   tutorial?: TutorialState | null;
   inventory?: PlayerInventory;
+  dailyReward?: DailyRewardState | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -241,6 +250,7 @@ export interface HydratedPlayerState {
   expedition: ExpeditionPlayerState;
   tutorial: TutorialState | null;
   inventory: PlayerInventory;
+  dailyReward: DailyRewardState;
   houseTimerCompleted?: boolean;
 }
 
@@ -557,6 +567,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
     },
     tutorial: sanitizeTutorialState(docData.tutorial),
     inventory: sanitizeInventory(docData.inventory),
+    dailyReward: sanitizeDailyRewardState(docData.dailyReward),
     houseTimerCompleted,
   };
 }
@@ -865,6 +876,7 @@ export async function createCloudProfileWithUsername(params: {
           titleVisibility: { ...DEFAULT_TITLE_VISIBILITY },
           status: initialStatus,
           inventory: {},
+          dailyReward: { ...DEFAULT_DAILY_REWARD_STATE },
           ...(initialTutorial ? { tutorial: sanitizeTutorialState(initialTutorial) } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -915,6 +927,7 @@ export async function createCloudProfileWithUsername(params: {
         },
         tutorial: initialTutorial ? sanitizeTutorialState(initialTutorial) : null,
         inventory: {},
+        dailyReward: { ...DEFAULT_DAILY_REWARD_STATE },
       },
     };
   } catch (error) {
@@ -1498,6 +1511,7 @@ export function mergeCloudAndLocalState(
       expedition: cloudState.expedition,
       tutorial: cloudState.tutorial,
       inventory: cloudState.inventory,
+      dailyReward: cloudState.dailyReward,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -2975,4 +2989,90 @@ export async function useInventoryItemInCloud(
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
 }
+
+export type ClaimDailyRewardResult =
+  | {
+      ok: true;
+      dailyReward: DailyRewardState;
+      claimedDay: number;
+      rewardAdded: number;
+      walletCurrency: string;
+      walletAmount: number;
+    }
+  | {
+      ok: false;
+      reason: 'already_claimed_today' | 'no_profile';
+      dailyReward?: DailyRewardState;
+      walletCurrency?: string;
+      walletAmount?: number;
+    };
+
+export async function claimDailyRewardInCloud(
+  uid: string,
+  ktpCountryCode: string,
+): Promise<ClaimDailyRewardResult> {
+  const userRef = doc(db, 'users', uid);
+  const nowMs = Date.now();
+  const todayKey = getLocalDateKey(nowMs);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: 'no_profile' as const };
+      }
+      const data = snap.data() as CloudUserDoc;
+      const currentDaily = sanitizeDailyRewardState(data.dailyReward);
+      const walletCurrency = sanitizeWalletCurrency(
+        data.walletCurrency,
+        data.citizenshipCode || ktpCountryCode,
+      );
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, data.walletAmount)
+          : 0;
+
+      if (currentDaily.lastClaimDate === todayKey) {
+        return {
+          ok: false as const,
+          reason: 'already_claimed_today' as const,
+          dailyReward: currentDaily,
+          walletCurrency,
+          walletAmount: currentWallet,
+        };
+      }
+
+      const { nextState, claimedDay } = computeNextDailyRewardState(
+        currentDaily,
+        todayKey,
+        nowMs,
+      );
+      const rewardAdded = getDailyRewardLocalAmount(claimedDay, walletCurrency);
+      const nextWallet = clamp(Math.round(currentWallet + rewardAdded), 0, 1000000000000);
+
+      tx.set(
+        userRef,
+        {
+          dailyReward: nextState,
+          walletCurrency,
+          walletAmount: nextWallet,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true as const,
+        dailyReward: nextState,
+        claimedDay,
+        rewardAdded,
+        walletCurrency,
+        walletAmount: nextWallet,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
 

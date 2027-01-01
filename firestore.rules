@@ -235,6 +235,16 @@ service cloud.firestore {
         && (!('makanan_berat' in inv) || (inv.makanan_berat is int && inv.makanan_berat >= 0 && inv.makanan_berat <= 9999));
     }
 
+    function isValidDailyReward(dr) {
+      return dr is map
+        && dr.keys().hasAll(['claimedCount', 'lastClaimDate'])
+        && dr.keys().hasOnly(['claimedCount', 'lastClaimDate', 'lastClaimedAt', 'totalClaims'])
+        && dr.claimedCount is int && dr.claimedCount >= 0 && dr.claimedCount <= 7
+        && (dr.lastClaimDate == null || (dr.lastClaimDate is string && dr.lastClaimDate.size() == 10 && dr.lastClaimDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('lastClaimedAt' in dr) || dr.lastClaimedAt == null || (dr.lastClaimedAt is number && dr.lastClaimedAt >= 0))
+        && (!('totalClaims' in dr) || (dr.totalClaims is int && dr.totalClaims >= 0 && dr.totalClaims <= 1000000));
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -289,6 +299,7 @@ service cloud.firestore {
           'expedition',
           'tutorial',
           'inventory',
+          'dailyReward',
           'createdAt',
           'updatedAt'
         ])
@@ -327,6 +338,7 @@ service cloud.firestore {
         && (!('expedition' in data) || isValidExpedition(data.expedition))
         && (!('tutorial' in data) || data.tutorial == null || isValidTutorial(data.tutorial))
         && (!('inventory' in data) || isValidInventory(data.inventory))
+        && (!('dailyReward' in data) || data.dailyReward == null || isValidDailyReward(data.dailyReward))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -586,10 +598,19 @@ service cloud.firestore {
             && isValidInventory(incoming().inventory)
             && isValidStatus(incoming().status)
           )
+          // Action: Claim daily login reward (local currency into wallet, max once per local calendar date)
+          || (
+            changedKeys().hasOnly(['dailyReward', 'walletCurrency', 'walletAmount', 'updatedAt'])
+            && isValidDailyReward(incoming().dailyReward)
+            && incoming().dailyReward.lastClaimDate != null
+            && (!('dailyReward' in existing()) || existing().dailyReward == null || existing().dailyReward.lastClaimDate != incoming().dailyReward.lastClaimDate)
+            && (!('walletCurrency' in changedKeys()) || isValidWalletCurrency(incoming().walletCurrency))
+            && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
+          )
           // Action: Safe per-field cloud + local backfill merge on login
           || (
             isValidUserData(incoming())
-            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'inventory', 'updatedAt'])
+            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'inventory', 'dailyReward', 'updatedAt'])
           )
         );
 

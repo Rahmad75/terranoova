@@ -169,6 +169,10 @@
           "type": "object",
           "description": "Optional Tas item stacks map ({ minuman_segar?, makanan_ringan?, makanan_berat? } -> integer count 0..9999)."
         },
+        "dailyReward": {
+          "type": "object",
+          "description": "Optional 7-day daily login reward cycle state: { claimedCount (0..7), lastClaimDate (YYYY-MM-DD | null), lastClaimedAt?, totalClaims? }."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -7,6 +7,7 @@ import {
   Briefcase,
   Compass,
   Footprints,
+  Gift,
   Heart,
   Home,
   IdCard,
@@ -81,6 +82,8 @@ interface ProfileSheetProps {
   onOpenGajiku?: () => void;
   onOpenBelajar?: () => void;
   onOpenGelar?: () => void;
+  canClaimDailyReward?: boolean;
+  onOpenDailyReward?: () => void;
   onRestartTutorial?: () => void;
   onShare?: () => void;
   onLogout?: () => void;
@@ -110,6 +113,8 @@ export function ProfileSheet({
   onOpenGajiku,
   onOpenBelajar,
   onOpenGelar,
+  canClaimDailyReward = false,
+  onOpenDailyReward,
   onRestartTutorial,
   onShare,
   onLogout,
@@ -958,6 +963,34 @@ export function ProfileSheet({
                       ? `Dompet: ${formatWalletAmount(walletAmount, walletCurrency)}`
                       : null}
                 </p>
+              )}
+
+              {onOpenDailyReward && (
+                <button
+                  type="button"
+                  onClick={onOpenDailyReward}
+                  className={`w-full h-10 px-3 rounded-xl border text-[12px] font-extrabold inline-flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    canClaimDailyReward
+                      ? 'bg-gradient-to-r from-amber-50 to-orange-50 hover:from-amber-100/80 hover:to-orange-100/80 border-amber-300 text-amber-900'
+                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Gift
+                      className={`w-4 h-4 shrink-0 ${
+                        canClaimDailyReward ? 'text-amber-600' : 'text-slate-500'
+                      }`}
+                    />
+                    <span>Hadiah Harian</span>
+                  </span>
+                  <span
+                    className={`text-[10.5px] font-bold ${
+                      canClaimDailyReward ? 'text-amber-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {canClaimDailyReward ? 'Siap diambil' : 'Lihat papan'}
+                  </span>
+                </button>
               )}
 
               {(onRestartTutorial || onShare) && (

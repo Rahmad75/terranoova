@@ -11,6 +11,7 @@ import {
 } from './components/BuildingClaimPopup';
 import { ChatDrawer } from './components/ChatDrawer';
 import { CountryInfoPanel } from './components/CountryInfoPanel';
+import { DailyRewardModal } from './components/DailyRewardModal';
 import { ExpeditionHud } from './components/ExpeditionHud';
 import {
   ExpeditionSheet,
@@ -106,11 +107,19 @@ import {
   type PlayerInventory,
   type ShopItemId,
 } from './data/shop';
+import {
+  canClaimDailyReward,
+  DEFAULT_DAILY_REWARD_STATE,
+  formatTimeUntilNextDay,
+  getNextLocalMidnightMs,
+  type DailyRewardState,
+} from './data/dailyReward';
 import { auth } from './firebase';
 import {
   buyExpeditionVehicleInCloud,
   buyShopItemInCloud,
   cancelExpeditionInCloud,
+  claimDailyRewardInCloud,
   claimDiplomaInCloud,
   claimJobShiftInCloud,
   claimTutorialRewardInCloud,
@@ -216,6 +225,15 @@ export default function App() {
   const [titleVisibility, setTitleVisibility] = useState<TitleVisibility>(DEFAULT_TITLE_VISIBILITY);
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>(DEFAULT_PLAYER_STATUS);
   const [inventory, setInventory] = useState<PlayerInventory>({});
+  const [dailyReward, setDailyReward] = useState<DailyRewardState>(DEFAULT_DAILY_REWARD_STATE);
+  const [dailyRewardLoaded, setDailyRewardLoaded] = useState(false);
+  const [isDailyRewardOpen, setIsDailyRewardOpen] = useState(false);
+  const [lastDailyClaimInfo, setLastDailyClaimInfo] = useState<{
+    day: number;
+    amount: number;
+    currency: string;
+  } | null>(null);
+  const dailyAutoOpenedForUidRef = useRef<string | null>(null);
   const [focusStatusTrigger, setFocusStatusTrigger] = useState(0);
   const [expeditionVehicle, setExpeditionVehicle] = useState<ExpeditionVehicleId | null>(null);
   const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
@@ -325,6 +343,11 @@ export default function App() {
         setTitleVisibility(DEFAULT_TITLE_VISIBILITY);
         setPlayerStatus(DEFAULT_PLAYER_STATUS);
         setInventory({});
+        setDailyReward(DEFAULT_DAILY_REWARD_STATE);
+        setDailyRewardLoaded(false);
+        setIsDailyRewardOpen(false);
+        setLastDailyClaimInfo(null);
+        dailyAutoOpenedForUidRef.current = null;
         setFocusStatusTrigger(0);
         setExpeditionVehicle(null);
         setExpeditionTotalOrders(0);
@@ -409,6 +432,8 @@ export default function App() {
           setTitleVisibility(finalState.titleVisibility);
           setPlayerStatus(finalState.status);
           setInventory(finalState.inventory);
+          setDailyReward(finalState.dailyReward);
+          setDailyRewardLoaded(true);
           setExpeditionVehicle(finalState.expedition.vehicle);
           setExpeditionTotalOrders(finalState.expedition.totalOrders);
           setActiveExpedition(finalState.expedition.activeTrip);
@@ -517,6 +542,8 @@ export default function App() {
               setTitleVisibility(migrated.state.titleVisibility);
               setPlayerStatus(migrated.state.status);
               setInventory(migrated.state.inventory);
+              setDailyReward(migrated.state.dailyReward);
+              setDailyRewardLoaded(true);
               setExpeditionVehicle(migrated.state.expedition.vehicle);
               setExpeditionTotalOrders(migrated.state.expedition.totalOrders);
               setActiveExpedition(migrated.state.expedition.activeTrip);
@@ -693,6 +720,8 @@ export default function App() {
             setTitleVisibility(existing.titleVisibility);
             setPlayerStatus(existing.status);
             setInventory(existing.inventory);
+            setDailyReward(existing.dailyReward);
+            setDailyRewardLoaded(true);
             setExpeditionVehicle(existing.expedition.vehicle);
             setExpeditionTotalOrders(existing.expedition.totalOrders);
             setActiveExpedition(existing.expedition.activeTrip);
@@ -730,6 +759,8 @@ export default function App() {
         setTitleVisibility(result.state.titleVisibility);
         setPlayerStatus(result.state.status);
         setInventory(result.state.inventory);
+        setDailyReward(result.state.dailyReward);
+        setDailyRewardLoaded(true);
         saveLocalTutorialState(authUser.uid, ktpCompletedTut);
         setTutorialState(ktpCompletedTut);
         return { ok: true };
@@ -1862,6 +1893,98 @@ export default function App() {
     [authUser, ktp],
   );
 
+  const handleClaimDailyReward = useCallback(async (): Promise<boolean> => {
+    if (!authUser || !ktp) {
+      setIsDailyRewardOpen(false);
+      setIsOnboardingOpen(true);
+      return false;
+    }
+    try {
+      const res = await claimDailyRewardInCloud(authUser.uid, ktp.countryCode);
+      if (!res.ok) {
+        if (res.dailyReward) setDailyReward(res.dailyReward);
+        if (res.walletCurrency) setWalletCurrency(res.walletCurrency);
+        if (typeof res.walletAmount === 'number') setWalletAmount(res.walletAmount);
+        if (res.reason === 'already_claimed_today') {
+          setNotice('Hadiah hari ini sudah diambil. Kembali besok pukul 00:00.');
+        } else {
+          setNotice('Buat KTP dulu sebelum mengambil hadiah harian.');
+        }
+        return false;
+      }
+      setDailyReward(res.dailyReward);
+      setWalletCurrency(res.walletCurrency);
+      setWalletAmount(res.walletAmount);
+      setLastDailyClaimInfo({
+        day: res.claimedDay,
+        amount: res.rewardAdded,
+        currency: res.walletCurrency,
+      });
+      const waitLabel = formatTimeUntilNextDay(Math.max(0, getNextLocalMidnightMs() - Date.now()));
+      setNotice(
+        `Hari ${res.claimedDay}: +${formatWalletAmount(res.rewardAdded, res.walletCurrency)} masuk Dompet! Berikutnya dalam ${waitLabel}.`,
+      );
+      return true;
+    } catch (err) {
+      let detail = err instanceof Error ? err.message : '';
+      try {
+        const parsed = JSON.parse(detail) as { error?: string };
+        if (parsed?.error) detail = parsed.error;
+      } catch {
+        // keep original message
+      }
+      setNotice(
+        detail
+          ? `Gagal mengambil hadiah harian: ${detail}`
+          : 'Gagal mengambil hadiah harian. Periksa koneksi internetmu.',
+      );
+      return false;
+    }
+  }, [authUser, ktp]);
+
+  // Munculkan papan Hadiah Login Harian otomatis sekali per sesi setelah tutorial selesai/dilewati
+  useEffect(() => {
+    if (!authUser || !ktp || !dailyRewardLoaded || profileLoading || isOnboardingOpen) return;
+    if (dailyAutoOpenedForUidRef.current === authUser.uid) return;
+    if (!tutorialState || (!tutorialState.completed && !tutorialState.skipped)) return;
+    if (!canClaimDailyReward(dailyReward)) {
+      dailyAutoOpenedForUidRef.current = authUser.uid;
+      return;
+    }
+    if (
+      isProfileOpen ||
+      isHouseOpen ||
+      isJobsOpen ||
+      isExpeditionOpen ||
+      isGajikuOpen ||
+      isBelajarOpen ||
+      isGelarOpen ||
+      isWorldSheetOpen ||
+      isChatOpen
+    ) {
+      return;
+    }
+    dailyAutoOpenedForUidRef.current = authUser.uid;
+    setIsDailyRewardOpen(true);
+  }, [
+    authUser,
+    ktp,
+    dailyRewardLoaded,
+    profileLoading,
+    isOnboardingOpen,
+    tutorialState,
+    dailyReward,
+    isProfileOpen,
+    isHouseOpen,
+    isJobsOpen,
+    isExpeditionOpen,
+    isGajikuOpen,
+    isBelajarOpen,
+    isGelarOpen,
+    isWorldSheetOpen,
+    isChatOpen,
+  ]);
+
   const handleBuyExpeditionVehicle = useCallback(
     async (vehicleId: ExpeditionVehicleId) => {
       if (!authUser || !ktp) return;
@@ -2388,6 +2511,11 @@ export default function App() {
         onOpenGajiku={handleOpenGajiku}
         onOpenBelajar={handleOpenBelajar}
         onOpenGelar={handleOpenGelar}
+        canClaimDailyReward={canClaimDailyReward(dailyReward)}
+        onOpenDailyReward={() => {
+          setIsProfileOpen(false);
+          setIsDailyRewardOpen(true);
+        }}
         onRestartTutorial={handleRestartTutorial}
         onShare={handleShareGame}
         onLogout={handleLogout}
@@ -2526,6 +2654,17 @@ export default function App() {
         isOpen={isChatOpen}
         selectedCountry={selectedCountry}
         onClose={() => setIsChatOpen(false)}
+      />
+
+      {/* 7-Day Daily Login Reward Checklist Modal */}
+      <DailyRewardModal
+        isOpen={isDailyRewardOpen && !isOnboardingOpen}
+        dailyReward={dailyReward}
+        walletCurrency={effectiveWalletCurrency}
+        walletAmount={walletAmount}
+        lastClaimInfo={lastDailyClaimInfo}
+        onClaim={handleClaimDailyReward}
+        onClose={() => setIsDailyRewardOpen(false)}
       />
 
       {/* First-time KTP Onboarding Modal (shown after login if account has no KTP yet) */}
