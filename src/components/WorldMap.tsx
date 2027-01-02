@@ -15,6 +15,14 @@ import {
   type PublicHouse,
 } from '../utils/cloudPlayerService';
 import { buildPlayerHouseScene, type PlayerHouseScene } from '../utils/houseGeometry';
+import {
+  buildCirclePolygon,
+  buildMergedOsmBuildingGeoJson,
+  fetchOsmNearbyBuildings,
+  OSM_NEARBY_RADIUS_M,
+  type OsmBuildingFeatureCollection,
+  type OsmNearbyBuilding,
+} from '../utils/osmNearbyBuildings';
 import type { PlayerHouse } from '../utils/playerStorage';
 import { computeBuildingAreaM2, computeRingCentroid } from '../utils/polygonArea';
 import type { TappedBuildingInfo } from './BuildingClaimPopup';
@@ -60,6 +68,11 @@ const OTHER_PATH_SOURCE_ID = 'terranoova-other-houses-path-source';
 const OTHER_PATH_LAYER_ID = 'terranoova-other-houses-path';
 const OTHER_EXTRUSION_SOURCE_ID = 'terranoova-other-houses-extrusion-source';
 const OTHER_EXTRUSION_LAYER_ID = 'terranoova-other-houses-extrusion';
+
+const OSM_NEARBY_WALLS_SOURCE_ID = 'terranoova-osm-nearby-walls-source';
+const OSM_NEARBY_WALLS_LAYER_ID = 'terranoova-osm-nearby-walls';
+const OSM_NEARBY_ROOFS_SOURCE_ID = 'terranoova-osm-nearby-roofs-source';
+const OSM_NEARBY_ROOFS_LAYER_ID = 'terranoova-osm-nearby-roofs';
 
 const TAPPED_SOURCE_ID = 'terranoova-tapped-building-source';
 const TAPPED_FILL_LAYER_ID = 'terranoova-tapped-building-fill';
@@ -137,6 +150,7 @@ function getOsmBuildingLayerIds(map: maplibregl.Map): string[] {
     if (
       layer.id.startsWith('terranoova-player-house-') ||
       layer.id.startsWith('terranoova-other-houses-') ||
+      layer.id.startsWith('terranoova-osm-nearby-') ||
       layer.id.startsWith('terranoova-tapped-') ||
       layer.id.startsWith('terranoova-suggestion-')
     ) {
@@ -160,7 +174,8 @@ function findLowestBuildingLayerId(map: maplibregl.Map): string | undefined {
       layer.type === 'fill-extrusion' &&
       (sourceLayer === 'building' || layer.id.startsWith('terranoova-buildings-')) &&
       !layer.id.startsWith('terranoova-player-house-') &&
-      !layer.id.startsWith('terranoova-other-houses-')
+      !layer.id.startsWith('terranoova-other-houses-') &&
+      !layer.id.startsWith('terranoova-osm-nearby-')
     ) {
       return layer.id;
     }
@@ -833,6 +848,9 @@ export function WorldMap({
   terrainEnabledRef.current = terrainEnabled;
   const hillshadeDisabledForPerfRef = useRef(false);
   const lastTerrainExagRef = useRef<number | null>(null);
+  const [nearbyOsmBuildings, setNearbyOsmBuildings] = useState<OsmNearbyBuilding[] | null>(null);
+  const nearbyOsmCircleRef = useRef<[number, number][] | null>(null);
+  const lastLoggedNearbyCountRef = useRef<string | null>(null);
 
   // Initialize MapLibre GL JS map
   useEffect(() => {
@@ -1543,7 +1561,8 @@ export function WorldMap({
 
       const featureIds = Array.from(featIdSet);
       const osmIds = Array.from(osmIdSet);
-      const sig = `${lotKey}|${featureIds.join(',')}|${osmIds.join(',')}|${osmLayerIds.length}`;
+      const nearbyCircleKey = nearbyOsmCircleRef.current ? 'osm300' : 'no-osm300';
+      const sig = `${lotKey}|${nearbyCircleKey}|${featureIds.join(',')}|${osmIds.join(',')}|${osmLayerIds.length}`;
       if (!force && sig === hiddenOsmMatchRef.current.filterSignature) {
         return;
       }
@@ -1606,6 +1625,18 @@ export function WorldMap({
           },
         ],
       ]);
+      if (nearbyOsmCircleRef.current) {
+        withinClauses.push([
+          '!',
+          [
+            'within',
+            {
+              type: 'Polygon',
+              coordinates: [nearbyOsmCircleRef.current],
+            },
+          ],
+        ]);
+      }
 
       const idClauses: maplibregl.ExpressionSpecification[] = [];
       for (const fid of featureIds) {
@@ -2057,7 +2088,156 @@ export function WorldMap({
       otherHouseMarkersRef.current.forEach((m) => m.remove());
       otherHouseMarkersRef.current = [];
     };
-  }, [mapInstance, house, houseScene, otherHouseScenes, ktpUsername]);
+  }, [mapInstance, house, houseScene, otherHouseScenes, ktpUsername, terrainEnabled, nearbyOsmBuildings]);
+
+  // Fetch Overpass OSM buildings (radius 300m, way["building"]) once per session when 3D Tanah is ON
+  const nearbyHouseLat = house?.lat ?? null;
+  const nearbyHouseLng = house?.lng ?? null;
+  useEffect(() => {
+    if (!terrainEnabled || nearbyHouseLat === null || nearbyHouseLng === null) {
+      return;
+    }
+    let cancelled = false;
+    void fetchOsmNearbyBuildings(nearbyHouseLat, nearbyHouseLng).then((list) => {
+      if (cancelled || !list) return;
+      setNearbyOsmBuildings(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [terrainEnabled, nearbyHouseLat, nearbyHouseLng]);
+
+  const nearbyOsmMerged = useMemo(() => {
+    if (!nearbyOsmBuildings || nearbyOsmBuildings.length === 0 || !house) return null;
+    const excludeRings: [number, number][][] = [];
+    if (houseScene?.lotRing) {
+      excludeRings.push(houseScene.lotRing);
+    } else if (house.footprintRing?.length >= 3) {
+      excludeRings.push(house.footprintRing);
+    }
+    for (let i = 0; i < otherHouseScenes.length; i++) {
+      excludeRings.push(otherHouseScenes[i].scene.lotRing);
+    }
+    return buildMergedOsmBuildingGeoJson(nearbyOsmBuildings, excludeRings);
+  }, [nearbyOsmBuildings, house, houseScene, otherHouseScenes]);
+
+  // Keep active 300m exclusion circle ref synced before house effect updates background tile filters
+  nearbyOsmCircleRef.current =
+    terrainEnabled && house && nearbyOsmMerged && nearbyOsmMerged.buildingCount > 0
+      ? buildCirclePolygon(house.lng, house.lat, OSM_NEARBY_RADIUS_M, 28)
+      : null;
+
+  // Render merged pastel 3D OSM buildings around player's house in 3D Tanah mode
+  useEffect(() => {
+    const map = mapInstance;
+    if (!map) return;
+
+    const syncNearbyLayers = () => {
+      if (!map.isStyleLoaded()) return;
+
+      const isVisible = Boolean(
+        terrainEnabled && nearbyOsmMerged && nearbyOsmMerged.buildingCount > 0,
+      );
+      const emptyMultiFc: OsmBuildingFeatureCollection = {
+        type: 'FeatureCollection',
+        features: [],
+      };
+      const wallsData = isVisible && nearbyOsmMerged ? nearbyOsmMerged.walls : emptyMultiFc;
+      const roofsData = isVisible && nearbyOsmMerged ? nearbyOsmMerged.roofs : emptyMultiFc;
+      const visibility: 'visible' | 'none' = isVisible ? 'visible' : 'none';
+
+      const beforeId =
+        (map.getLayer(HOUSE_EXTRUSION_LAYER_ID) ? HOUSE_EXTRUSION_LAYER_ID : undefined) ||
+        (map.getLayer(OTHER_EXTRUSION_LAYER_ID) ? OTHER_EXTRUSION_LAYER_ID : undefined) ||
+        (map.getLayer('terranoova-city-life-3d') ? 'terranoova-city-life-3d' : undefined) ||
+        findFirstSymbolLayerId(map);
+
+      try {
+        const existingWallsSrc = map.getSource(OSM_NEARBY_WALLS_SOURCE_ID) as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (existingWallsSrc) {
+          existingWallsSrc.setData(wallsData);
+        } else if (isVisible) {
+          map.addSource(OSM_NEARBY_WALLS_SOURCE_ID, {
+            type: 'geojson',
+            data: wallsData,
+          });
+          map.addLayer(
+            {
+              id: OSM_NEARBY_WALLS_LAYER_ID,
+              type: 'fill-extrusion',
+              source: OSM_NEARBY_WALLS_SOURCE_ID,
+              minzoom: 14,
+              layout: { visibility },
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.98,
+                'fill-extrusion-vertical-gradient': true,
+              },
+            },
+            beforeId,
+          );
+        }
+
+        const existingRoofsSrc = map.getSource(OSM_NEARBY_ROOFS_SOURCE_ID) as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (existingRoofsSrc) {
+          existingRoofsSrc.setData(roofsData);
+        } else if (isVisible) {
+          map.addSource(OSM_NEARBY_ROOFS_SOURCE_ID, {
+            type: 'geojson',
+            data: roofsData,
+          });
+          map.addLayer(
+            {
+              id: OSM_NEARBY_ROOFS_LAYER_ID,
+              type: 'fill-extrusion',
+              source: OSM_NEARBY_ROOFS_SOURCE_ID,
+              minzoom: 14,
+              layout: { visibility },
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.99,
+                'fill-extrusion-vertical-gradient': false,
+              },
+            },
+            beforeId,
+          );
+        }
+
+        if (map.getLayer(OSM_NEARBY_WALLS_LAYER_ID)) {
+          map.setLayoutProperty(OSM_NEARBY_WALLS_LAYER_ID, 'visibility', visibility);
+        }
+        if (map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID)) {
+          map.setLayoutProperty(OSM_NEARBY_ROOFS_LAYER_ID, 'visibility', visibility);
+        }
+
+        if (isVisible && nearbyOsmMerged && house) {
+          const logKey = `${house.lat.toFixed(4)},${house.lng.toFixed(4)}:${nearbyOsmMerged.buildingCount}`;
+          if (lastLoggedNearbyCountRef.current !== logKey) {
+            lastLoggedNearbyCountRef.current = logKey;
+            console.info(
+              `[Terranoova OSM 3D] ${nearbyOsmMerged.buildingCount} bangunan digambar dalam radius ${OSM_NEARBY_RADIUS_M}m sekitar rumah.`,
+            );
+          }
+        }
+      } catch {
+        // Keep 3D mode running safely without error if style is reloading
+      }
+    };
+
+    syncNearbyLayers();
+    map.on('style.load', syncNearbyLayers);
+    return () => {
+      map.off('style.load', syncNearbyLayers);
+    };
+  }, [mapInstance, terrainEnabled, nearbyOsmMerged, house]);
 
   // Sync terrain & hillshade whenever player toggles "3D Tanah"
   useEffect(() => {
