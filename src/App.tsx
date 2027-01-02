@@ -164,6 +164,7 @@ import {
   saveTitleVisibilityInCloud,
   saveTutorialStateInCloud,
   startExpeditionInCloud,
+  startHouseUpgradeInCloud,
   startJobShiftInCloud,
   submitLessonPointsInCloud,
   syncHouseToCloud,
@@ -256,6 +257,7 @@ export default function App() {
   } | null>(null);
   const dailyAutoOpenedForUidRef = useRef<string | null>(null);
   const lastSyncedPublicProfileSigRef = useRef<string | null>(null);
+  const isUpgradingHouseRef = useRef(false);
   const [focusStatusTrigger, setFocusStatusTrigger] = useState(0);
   const [expeditionVehicle, setExpeditionVehicle] = useState<ExpeditionVehicleId | null>(null);
   const [expeditionTotalOrders, setExpeditionTotalOrders] = useState<number>(0);
@@ -1310,6 +1312,8 @@ export default function App() {
 
   const handleStartUpgrade = useCallback(() => {
     if (!house || house.pendingLevel !== null || house.level >= 10) return;
+    if (isUpgradingHouseRef.current) return;
+
     const nextDef = HOUSE_LEVELS[house.level];
     const effectiveCost = getDiscountedUpgradeCost(
       nextDef.costGold,
@@ -1319,23 +1323,92 @@ export default function App() {
     const updatedProgress = spendGoldInProgress(progress, effectiveCost);
     if (!updatedProgress) return;
 
-    const now = Date.now();
-    const updatedHouse: PlayerHouse = {
-      ...house,
-      pendingLevel: nextDef.level,
-      buildStartedAt: now,
-      buildEndsAt: now + nextDef.durationSec * 1000,
-    };
-    setProgress(updatedProgress);
-    saveHouse(updatedHouse);
-    setHouse(updatedHouse);
-    if (authUser && ktp) {
-      void syncHouseToCloud(authUser.uid, updatedHouse, { gold: updatedProgress.gold }).catch(
-        () => {
-          setNotice('Gagal menyinkronkan upgrade rumah ke cloud.');
-        },
-      );
+    // Guest / offline fallback (no cloud account)
+    if (!authUser || !ktp) {
+      const now = Date.now();
+      const updatedHouse: PlayerHouse = {
+        ...house,
+        pendingLevel: nextDef.level,
+        buildStartedAt: now,
+        buildEndsAt: now + nextDef.durationSec * 1000,
+      };
+      setProgress(updatedProgress);
+      saveHouse(updatedHouse);
+      setHouse(updatedHouse);
+      return;
     }
+
+    const prevProgress = progress;
+    const prevHouse = house;
+    const now = Date.now();
+    isUpgradingHouseRef.current = true;
+
+    void startHouseUpgradeInCloud(authUser.uid, {
+      targetLevel: nextDef.level,
+      costGold: effectiveCost,
+      durationSec: nextDef.durationSec,
+      fallbackHouse: prevHouse,
+      startedAtMs: now,
+    })
+      .then((res) => {
+        if (!res.ok) {
+          if (typeof res.gold === 'number') {
+            setProgress((prev) => {
+              const synced: PassportProgress = { ...prev, gold: res.gold! };
+              savePassportProgress(synced);
+              return synced;
+            });
+          } else {
+            setProgress(prevProgress);
+            savePassportProgress(prevProgress);
+          }
+          if (res.house) {
+            hydratedHouseRef.current = res.house;
+            saveHouse(res.house);
+            setHouse(res.house);
+          } else {
+            hydratedHouseRef.current = prevHouse;
+            saveHouse(prevHouse);
+            setHouse(prevHouse);
+          }
+          if (res.reason === 'insufficient_gold') {
+            setNotice(
+              `Gold tidak cukup (butuh ${res.requiredGold ?? effectiveCost} Gold, kamu punya ${res.gold ?? prevProgress.gold} Gold).`,
+            );
+          } else if (res.reason === 'already_upgrading') {
+            setNotice('Rumah sedang dalam proses pembangunan.');
+          } else if (res.reason === 'max_level') {
+            setNotice('Rumah sudah mencapai level maksimal.');
+          } else {
+            setNotice('Gagal memulai upgrade rumah. Gold dan timer tidak diubah.');
+          }
+          return;
+        }
+
+        setProgress((prev) => {
+          const next: PassportProgress = {
+            ...prev,
+            gold: res.gold,
+          };
+          savePassportProgress(next);
+          return next;
+        });
+        hydratedHouseRef.current = res.house;
+        saveHouse(res.house);
+        setHouse(res.house);
+        setNotice(`Upgrade ke Level ${res.house.pendingLevel} dimulai (-${res.costGold} Gold)!`);
+      })
+      .catch(() => {
+        setProgress(prevProgress);
+        savePassportProgress(prevProgress);
+        hydratedHouseRef.current = prevHouse;
+        saveHouse(prevHouse);
+        setHouse(prevHouse);
+        setNotice('Gagal mengupgrade rumah. Gold dan timer dikembalikan seperti semula.');
+      })
+      .finally(() => {
+        isUpgradingHouseRef.current = false;
+      });
   }, [house, progress, authUser, ktp]);
 
   const handleInstantFinish = useCallback(() => {

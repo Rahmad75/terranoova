@@ -17,12 +17,12 @@ const FETCH_TIMEOUT_MS = 12000;
 const RETRY_BACKOFF_MS = 60000;
 
 export const PASTEL_BUILDING_PALETTES = [
-  { wall: '#f6ead7', roof: '#d7c5ab' }, // krem hangat
-  { wall: '#f7dad4', roof: '#d8ada5' }, // persik lembut
-  { wall: '#dceef6', roof: '#afc7d6' }, // biru langit pucat
-  { wall: '#e1f0de', roof: '#b3cba9' }, // hijau mint lembut
-  { wall: '#f4e2ec', roof: '#ceaec0' }, // merah muda pastel
-  { wall: '#eae5f6', roof: '#c1b6d9' }, // lavender lembut
+  { wall: '#fde68a', roof: '#d4b54a' }, // kuning lembut
+  { wall: '#f9a8d4', roof: '#c974a3' }, // merah muda
+  { wall: '#86efac', roof: '#52ba7b' }, // hijau mint
+  { wall: '#93c5fd', roof: '#5e94cf' }, // biru muda
+  { wall: '#c4b5fd', roof: '#9180cc' }, // ungu muda
+  { wall: '#fdba74', roof: '#cf8a48' }, // oranye lembut
 ] as const;
 
 export interface OsmNearbyBuilding {
@@ -250,6 +250,43 @@ function parseOverpassBuildings(
   }
 
   results.sort((a, b) => a.distanceM - b.distanceM);
+
+  // Assign distinct pastel colors greedily so adjacent buildings within 45m do not share the same color
+  const NEIGHBOR_COLOR_RADIUS_M = 45;
+  const assignedPaletteIdx: number[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const curr = results[i];
+    const usedCounts = new Array<number>(PASTEL_BUILDING_PALETTES.length).fill(0);
+    for (let j = 0; j < i; j++) {
+      const prev = results[j];
+      const d = haversineDistanceM(
+        curr.centroid[1],
+        curr.centroid[0],
+        prev.centroid[1],
+        prev.centroid[0],
+      );
+      if (d <= NEIGHBOR_COLOR_RADIUS_M) {
+        usedCounts[assignedPaletteIdx[j]]++;
+      }
+    }
+
+    const startIdx = i % PASTEL_BUILDING_PALETTES.length;
+    let bestIdx = startIdx;
+    let bestCount = usedCounts[startIdx];
+    for (let offset = 1; offset < PASTEL_BUILDING_PALETTES.length; offset++) {
+      const idx = (startIdx + offset) % PASTEL_BUILDING_PALETTES.length;
+      if (usedCounts[idx] < bestCount) {
+        bestCount = usedCounts[idx];
+        bestIdx = idx;
+      }
+      if (bestCount === 0) break;
+    }
+
+    assignedPaletteIdx.push(bestIdx);
+    curr.wallColor = PASTEL_BUILDING_PALETTES[bestIdx].wall;
+    curr.roofColor = PASTEL_BUILDING_PALETTES[bestIdx].roof;
+  }
+
   return results;
 }
 

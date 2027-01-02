@@ -1685,6 +1685,143 @@ export async function syncHouseToCloud(
   await safeMergeUserToCloud(uid, payload);
 }
 
+export type StartHouseUpgradeResult =
+  | {
+      ok: true;
+      gold: number;
+      house: PlayerHouse;
+      costGold: number;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'no_profile'
+        | 'no_house'
+        | 'already_upgrading'
+        | 'max_level'
+        | 'insufficient_gold'
+        | 'invalid_cost';
+      gold?: number;
+      house?: PlayerHouse | null;
+      requiredGold?: number;
+    };
+
+export async function startHouseUpgradeInCloud(
+  uid: string,
+  params: {
+    targetLevel: number;
+    costGold: number;
+    durationSec: number;
+    fallbackHouse: PlayerHouse;
+    startedAtMs?: number;
+  },
+): Promise<StartHouseUpgradeResult> {
+  const costGold = Math.floor(Number(params.costGold));
+  if (!Number.isFinite(params.costGold) || costGold <= 0) {
+    return { ok: false, reason: 'invalid_cost' };
+  }
+
+  const targetLevel = clamp(Math.floor(params.targetLevel), 2, 10);
+  const durationMs = Math.max(1, Math.floor(params.durationSec)) * 1000;
+  const startedAtMs =
+    typeof params.startedAtMs === 'number' && Number.isFinite(params.startedAtMs)
+      ? params.startedAtMs
+      : Date.now();
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: 'no_profile' as const };
+      }
+
+      const data = snap.data() as CloudUserDoc;
+      const currentGold =
+        typeof data.gold === 'number' && Number.isFinite(data.gold)
+          ? Math.max(0, Math.floor(data.gold))
+          : 0;
+      const existingHouse =
+        getPlayerHouse(data as unknown as Record<string, unknown>, data.citizenshipCode) ??
+        params.fallbackHouse;
+
+      if (!existingHouse) {
+        return { ok: false as const, reason: 'no_house' as const, gold: currentGold };
+      }
+
+      if (existingHouse.level >= 10) {
+        return {
+          ok: false as const,
+          reason: 'max_level' as const,
+          gold: currentGold,
+          house: existingHouse,
+        };
+      }
+
+      if (
+        existingHouse.pendingLevel !== null &&
+        existingHouse.buildEndsAt !== null &&
+        existingHouse.buildEndsAt > startedAtMs
+      ) {
+        return {
+          ok: false as const,
+          reason: 'already_upgrading' as const,
+          gold: currentGold,
+          house: existingHouse,
+        };
+      }
+
+      if (currentGold < costGold) {
+        return {
+          ok: false as const,
+          reason: 'insufficient_gold' as const,
+          gold: currentGold,
+          requiredGold: costGold,
+          house: existingHouse,
+        };
+      }
+
+      const nextGold = clamp(currentGold - costGold, 0, 1000000000);
+      const nextHouse: PlayerHouse = {
+        ...existingHouse,
+        pendingLevel: targetLevel,
+        buildStartedAt: startedAtMs,
+        buildEndsAt: startedAtMs + durationMs,
+      };
+      const serializedHouse = serializeHouseForCloud(nextHouse);
+      if (!serializedHouse) {
+        return {
+          ok: false as const,
+          reason: 'no_house' as const,
+          gold: currentGold,
+          house: existingHouse,
+        };
+      }
+
+      // Atomic write: Gold deduction (including down to 0) and upgrade timer saved together.
+      // Bypasses safeMergeUserToCloud's ZERO_PROTECTED_FIELDS guard which previously dropped gold: 0.
+      tx.set(
+        userRef,
+        {
+          gold: nextGold,
+          firstHouse: serializedHouse,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true as const,
+        gold: nextGold,
+        house: nextHouse,
+        costGold,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
 export async function initializeWalletIfMissing(
   uid: string,
   fallbackCountryCode: string,
