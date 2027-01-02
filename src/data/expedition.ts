@@ -55,7 +55,7 @@ export const EXPEDITION_VEHICLE_LIST: ExpeditionVehicleDef[] = [
   EXPEDITION_VEHICLES.trailer,
 ];
 
-export const RENTAL_PICKUP_COST_BND = 0.15;
+export const RENTAL_PICKUP_COST_BND = 0.45;
 export const EXPEDITION_ORDER_BOARD_COUNT = 5;
 export const EXPEDITION_BOARD_REFRESH_MS = 10 * 60 * 1000;
 export const EXPEDITION_TIME_COMPRESSION = 12;
@@ -170,9 +170,9 @@ export function calculateExpeditionFinance(params: {
   const factor = getCurrencyFactor(currencyCode);
   const multiplier = EXPEDITION_VEHICLES[vehicleId].payMultiplier;
 
-  // Skala baru (~1/100 rumus lama) supaya penghasilan Ekspedisi per jam seimbang dengan Kerja.
-  const paymentBnd = (deliveryKm * 0.012 + 0.3) * multiplier;
-  const costBnd = (emptyKm + deliveryKm) * 0.005 + (isRental ? RENTAL_PICKUP_COST_BND : 0);
+  // Skala 3x dari revisi sebelumnya agar penghasilan Ekspedisi tetap sebanding dengan Kerja.
+  const paymentBnd = (deliveryKm * 0.036 + 0.9) * multiplier;
+  const costBnd = (emptyKm + deliveryKm) * 0.015 + (isRental ? RENTAL_PICKUP_COST_BND : 0);
 
   const payment = roundPayNominal(paymentBnd * factor, currencyCode);
   const cost = roundPayNominal(costBnd * factor, currencyCode);
