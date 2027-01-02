@@ -869,7 +869,6 @@ export function WorldMap({
   const hillshadeDisabledForPerfRef = useRef(false);
   const lastTerrainExagRef = useRef<number | null>(null);
   const [nearbyOsmBuildings, setNearbyOsmBuildings] = useState<OsmNearbyBuilding[] | null>(null);
-  const [nearbyOsmDebug, setNearbyOsmDebug] = useState<string | null>(null);
   const savedBaseBuildingVisibilityRef = useRef<Map<string, 'visible' | 'none'>>(new Map());
   const lastLoggedNearbyCountRef = useRef<string | null>(null);
   const lastPushedNearbyWallsRef = useRef<OsmBuildingFeatureCollection | null>(null);
@@ -2106,19 +2105,15 @@ export function WorldMap({
   useEffect(() => {
     if (!terrainEnabled) return;
     if (nearbyHouseLat === null || nearbyHouseLng === null) {
-      setNearbyOsmDebug('menunggu koordinat rumah...');
       return;
     }
     let cancelled = false;
-    setNearbyOsmDebug('memuat...');
     void fetchOsmNearbyBuildings(nearbyHouseLat, nearbyHouseLng).then((result) => {
       if (cancelled) return;
       if (result.ok) {
         setNearbyOsmBuildings(result.buildings);
-        setNearbyOsmDebug(`OK: ${result.buildings.length} bangunan (${result.endpoint})`);
       } else {
         setNearbyOsmBuildings(null);
-        setNearbyOsmDebug(`GAGAL: ${result.error}`);
       }
     });
     return () => {
@@ -2171,7 +2166,17 @@ export function WorldMap({
       const roofsData = isVisible && nearbyOsmMerged ? nearbyOsmMerged.roofs : emptyMultiFc;
       const visibility: 'visible' | 'none' = isVisible ? 'visible' : 'none';
 
+      const styleLayers = map.getStyle().layers ?? [];
+      const treesIdx = styleLayers.findIndex((l) => l.id === 'terranoova-trees-layer');
+      const npcsIdx = styleLayers.findIndex((l) => l.id === 'terranoova-npcs-layer');
+      let lowerLifeIdx = -1;
+      if (treesIdx !== -1 && npcsIdx !== -1) lowerLifeIdx = Math.min(treesIdx, npcsIdx);
+      else if (treesIdx !== -1) lowerLifeIdx = treesIdx;
+      else if (npcsIdx !== -1) lowerLifeIdx = npcsIdx;
+      const lowerLifeId = lowerLifeIdx !== -1 ? styleLayers[lowerLifeIdx].id : undefined;
+
       const beforeId =
+        lowerLifeId ||
         (map.getLayer(HOUSE_EXTRUSION_LAYER_ID) ? HOUSE_EXTRUSION_LAYER_ID : undefined) ||
         (map.getLayer(OTHER_EXTRUSION_LAYER_ID) ? OTHER_EXTRUSION_LAYER_ID : undefined) ||
         (map.getLayer('terranoova-city-life-3d') ? 'terranoova-city-life-3d' : undefined) ||
@@ -2252,6 +2257,14 @@ export function WorldMap({
         }
         if (map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID)) {
           map.setLayoutProperty(OSM_NEARBY_ROOFS_LAYER_ID, 'visibility', visibility);
+        }
+        if (isVisible && lowerLifeId) {
+          if (map.getLayer(OSM_NEARBY_WALLS_LAYER_ID)) {
+            map.moveLayer(OSM_NEARBY_WALLS_LAYER_ID, lowerLifeId);
+          }
+          if (map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID)) {
+            map.moveLayer(OSM_NEARBY_ROOFS_LAYER_ID, lowerLifeId);
+          }
         }
 
         pastelDrawnSuccessfully = Boolean(
@@ -2547,22 +2560,6 @@ export function WorldMap({
           </button>
         )}
       </div>
-
-      {/* Temporary Overpass OSM debug badge when 3D Tanah is active */}
-      {terrainEnabled && nearbyOsmDebug && (
-        <div
-          aria-live="polite"
-          className={`fixed left-3 bottom-[calc(88px+env(safe-area-inset-bottom,0px))] z-20 max-w-[260px] px-2.5 py-1.5 rounded-xl text-[10px] font-bold leading-snug shadow-sm border pointer-events-none break-words ${
-            nearbyOsmDebug.startsWith('OK:')
-              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-900'
-              : nearbyOsmDebug.startsWith('GAGAL:')
-                ? 'bg-rose-50/95 border-rose-200 text-rose-800'
-                : 'bg-white/95 border-slate-200 text-slate-700'
-          }`}
-        >
-          OSM 3D: {nearbyOsmDebug}
-        </div>
-      )}
 
       {/* Subtle loading veil while initial map style loads */}
       {isLoading && (

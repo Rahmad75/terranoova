@@ -19,12 +19,12 @@ const FETCH_TIMEOUT_MS = 10000;
 const RETRY_BACKOFF_MS = 30000;
 
 export const PASTEL_BUILDING_PALETTES = [
-  { wall: '#fde68a', roof: '#d4b54a' }, // kuning lembut
-  { wall: '#f9a8d4', roof: '#c974a3' }, // merah muda
-  { wall: '#86efac', roof: '#52ba7b' }, // hijau mint
-  { wall: '#93c5fd', roof: '#5e94cf' }, // biru muda
-  { wall: '#c4b5fd', roof: '#9180cc' }, // ungu muda
-  { wall: '#fdba74', roof: '#cf8a48' }, // oranye lembut
+  { wall: '#fef0a6', roof: '#dcc468' }, // kuning pastel lembut
+  { wall: '#f9bddf', roof: '#d18cb3' }, // merah muda lembut
+  { wall: '#a3f0bf', roof: '#6fc490' }, // hijau mint lembut
+  { wall: '#abcffd', roof: '#7ba6d6' }, // biru muda lembut
+  { wall: '#d2c6fe', roof: '#a496d6' }, // ungu lavender lembut
+  { wall: '#fcc993', roof: '#d6a069' }, // persik oranye lembut
 ] as const;
 
 export interface OsmNearbyBuilding {

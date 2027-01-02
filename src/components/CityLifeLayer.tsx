@@ -513,6 +513,43 @@ function findBeforeBuildingLayerId(map: maplibregl.Map): string | undefined {
   return roadLabel?.id;
 }
 
+function findPastelStackInfo(map: maplibregl.Map): {
+  active: boolean;
+  bottomPastelId: string | undefined;
+  abovePastelBeforeId: string | undefined;
+} {
+  const layers = map.getStyle().layers ?? [];
+  const wallIdx = layers.findIndex((l) => l.id === 'terranoova-osm-nearby-walls');
+  const roofIdx = layers.findIndex((l) => l.id === 'terranoova-osm-nearby-roofs');
+  const topPastelIdx = Math.max(wallIdx, roofIdx);
+  if (topPastelIdx === -1) {
+    return { active: false, bottomPastelId: undefined, abovePastelBeforeId: undefined };
+  }
+
+  const topPastelId = layers[topPastelIdx].id;
+  try {
+    if (map.getLayoutProperty(topPastelId, 'visibility') === 'none') {
+      return { active: false, bottomPastelId: undefined, abovePastelBeforeId: undefined };
+    }
+  } catch {
+    // assume visible during style transitions
+  }
+
+  const bottomPastelIdx =
+    wallIdx !== -1 && roofIdx !== -1 ? Math.min(wallIdx, roofIdx) : topPastelIdx;
+  const bottomPastelId = layers[bottomPastelIdx].id;
+
+  let abovePastelBeforeId: string | undefined;
+  for (let i = topPastelIdx + 1; i < layers.length; i++) {
+    const id = layers[i].id;
+    if (id === TREE_LAYER_ID || id === NPC_LAYER_ID) continue;
+    abovePastelBeforeId = id;
+    break;
+  }
+
+  return { active: true, bottomPastelId, abovePastelBeforeId };
+}
+
 export function CityLifeLayer({
   map,
   selectedCountry,
@@ -678,6 +715,8 @@ export function CityLifeLayer({
 
       const layers = map.getStyle().layers ?? [];
       const beforeBuildingId = findBeforeBuildingLayerId(map);
+      const pastelInfo = findPastelStackInfo(map);
+      const beforeLifeId = pastelInfo.active ? pastelInfo.abovePastelBeforeId : beforeBuildingId;
 
       // 0. Subtle zebra crosswalks & directional arrows at major intersections (above asphalt, below vehicles)
       if (!map.getLayer(MARKING_LAYER_ID)) {
@@ -809,7 +848,7 @@ export function CityLifeLayer({
                 ],
               },
             },
-            beforeBuildingId,
+            beforeLifeId,
           );
         } catch {
           // ignore if style mid-reload
@@ -854,23 +893,42 @@ export function CityLifeLayer({
                 ],
               },
             },
-            beforeBuildingId,
+            beforeLifeId,
           );
         } catch {
           // ignore if style mid-reload
         }
       }
 
-      // Enforce clean painter's order on style updates: markings -> vehicles -> trees -> NPCs -> 3D buildings
-      if (beforeBuildingId) {
-        try {
-          if (map.getLayer(MARKING_LAYER_ID)) map.moveLayer(MARKING_LAYER_ID, beforeBuildingId);
-          if (map.getLayer(VEHICLE_LAYER_ID)) map.moveLayer(VEHICLE_LAYER_ID, beforeBuildingId);
+      // Enforce clean painter's order: markings & vehicles below buildings;
+      // when pastel OSM 3D layer is active, keep trees & NPCs strictly ABOVE the pastel layer.
+      try {
+        const groundBeforeId = pastelInfo.active ? pastelInfo.bottomPastelId : beforeBuildingId;
+        if (groundBeforeId) {
+          if (map.getLayer(MARKING_LAYER_ID)) map.moveLayer(MARKING_LAYER_ID, groundBeforeId);
+          if (map.getLayer(VEHICLE_LAYER_ID)) map.moveLayer(VEHICLE_LAYER_ID, groundBeforeId);
+        }
+        if (pastelInfo.active) {
+          if (map.getLayer(TREE_LAYER_ID)) {
+            if (pastelInfo.abovePastelBeforeId) {
+              map.moveLayer(TREE_LAYER_ID, pastelInfo.abovePastelBeforeId);
+            } else {
+              map.moveLayer(TREE_LAYER_ID);
+            }
+          }
+          if (map.getLayer(NPC_LAYER_ID)) {
+            if (pastelInfo.abovePastelBeforeId) {
+              map.moveLayer(NPC_LAYER_ID, pastelInfo.abovePastelBeforeId);
+            } else {
+              map.moveLayer(NPC_LAYER_ID);
+            }
+          }
+        } else if (beforeBuildingId) {
           if (map.getLayer(TREE_LAYER_ID)) map.moveLayer(TREE_LAYER_ID, beforeBuildingId);
           if (map.getLayer(NPC_LAYER_ID)) map.moveLayer(NPC_LAYER_ID, beforeBuildingId);
-        } catch {
-          // ignore if style mid-reload
         }
+      } catch {
+        // ignore if style mid-reload
       }
     };
 
@@ -1423,7 +1481,11 @@ export function CityLifeLayer({
               return false;
             }
             const sl = 'source-layer' in l ? String(l['source-layer'] || '') : '';
-            return sl === 'building' || l.id.startsWith('terranoova-buildings-');
+            return (
+              sl === 'building' ||
+              l.id.startsWith('terranoova-buildings-') ||
+              l.id === 'terranoova-osm-nearby-walls'
+            );
           })
           .map((l) => l.id);
         if (buildingLayerIds.length > 0) {
@@ -1648,7 +1710,11 @@ export function CityLifeLayer({
           .filter((l) => {
             if (l.id.startsWith('terranoova-player-house-')) return false;
             const sl = 'source-layer' in l ? String(l['source-layer'] || '') : '';
-            return sl === 'building' || l.id.startsWith('terranoova-buildings-');
+            return (
+              sl === 'building' ||
+              l.id.startsWith('terranoova-buildings-') ||
+              l.id === 'terranoova-osm-nearby-walls'
+            );
           })
           .map((l) => l.id);
         if (bLayers.length === 0) return;
