@@ -26,6 +26,10 @@ import {
   type JobId,
   type JobSkillsMap,
 } from '../data/jobs';
+import {
+  getDailyEarningsSummary,
+  type DailyEarningsState,
+} from '../data/dailyEarnings';
 import type { PlayerHouse, PlayerKtp } from '../utils/playerStorage';
 
 interface GajikuSheetProps {
@@ -35,6 +39,7 @@ interface GajikuSheetProps {
   educationLevel: EducationLevel;
   walletCurrency: string;
   jobSkills: JobSkillsMap;
+  dailyEarnings?: DailyEarningsState | null;
   onClose: () => void;
   onRequestKtp: () => void;
 }
@@ -56,6 +61,7 @@ export function GajikuSheet({
   educationLevel,
   walletCurrency,
   jobSkills,
+  dailyEarnings = null,
   onClose,
   onRequestKtp,
 }: GajikuSheetProps) {
@@ -81,6 +87,10 @@ export function GajikuSheet({
     return getGlobalShiftStage(getTotalCompletedShifts(jobSkills));
   }, [jobSkills]);
 
+  const dailySummary = useMemo(() => {
+    return getDailyEarningsSummary(dailyEarnings);
+  }, [dailyEarnings]);
+
   const unlockedOffers = useMemo(() => {
     return getSortedJobOffers({
       countryCode: ktp?.countryCode ?? '',
@@ -88,8 +98,9 @@ export function GajikuSheet({
       jobSkills,
       house,
       educationLevel,
+      dailyMultiplier: dailySummary.nextMultiplier,
     }).filter((offer) => !offer.isLocked);
-  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house, educationLevel]);
+  }, [ktp?.countryCode, effectiveCurrency, jobSkills, house, educationLevel, dailySummary.nextMultiplier]);
 
   const topThreeOffers = useMemo(() => unlockedOffers.slice(0, 3), [unlockedOffers]);
 
@@ -394,15 +405,25 @@ export function GajikuSheet({
                 {/* Summary numbers matching Kerja */}
                 <div className="mt-3 rounded-xl bg-emerald-50/75 border border-emerald-200/80 p-3 space-y-1.5 text-[12px]">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-600">Total pengali</span>
+                    <span className="font-semibold text-slate-600">Bonus pendidikan ({educationLevel})</span>
                     <span className="font-extrabold text-emerald-700 tabular-nums">
-                      +{selectedOffer.totalBonusPct}%
+                      +{selectedOffer.educationPct}%
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-600">Upah dasar</span>
+                    <span className="font-semibold text-slate-600">Dasar (bulanan ÷ 30 ÷ 10)</span>
                     <span className="font-bold text-slate-800 tabular-nums">
                       {formatWalletAmount(selectedOffer.basePay, selectedOffer.currencyCode)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-600">Rem harian (ke-{dailySummary.nextActivityNumber})</span>
+                    <span
+                      className={`font-bold tabular-nums ${
+                        selectedOffer.dailyPct < 100 ? 'text-amber-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {selectedOffer.dailyPct}%
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -411,17 +432,17 @@ export function GajikuSheet({
                       {selectedOffer.durationMin} menit
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-600">Efisiensi tahap</span>
-                    <span className="font-bold text-slate-800 tabular-nums">
-                      {shiftStage.efficiencyPct}%
-                    </span>
-                  </div>
 
                   <div className="h-px bg-emerald-200/80 my-1" />
 
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-emerald-950">Perkiraan gaji per shift</span>
+                    <span className="font-bold text-emerald-950">Gaji shift penuh</span>
+                    <span className="text-[13px] font-extrabold text-slate-700 tabular-nums">
+                      {formatWalletAmount(selectedOffer.fullShiftPay, selectedOffer.currencyCode)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-emerald-950">Perkiraan diterima sekarang</span>
                     <span className="text-[14.5px] font-black text-emerald-800 tabular-nums">
                       {formatWalletAmount(selectedOffer.finalPay, selectedOffer.currencyCode)}
                     </span>
@@ -436,14 +457,17 @@ export function GajikuSheet({
               </section>
             )}
 
-            {/* Bagian C - Penjelasan tahap shift */}
+            {/* Bagian C - Penjelasan tahap & rem harian */}
             <section className="rounded-2xl bg-amber-50/75 border border-amber-200/85 p-3.5">
               <h3 className="text-[13px] font-extrabold text-amber-950 inline-flex items-center gap-1.5 mb-1.5">
                 <Clock className="w-4 h-4 text-amber-600" />
-                Tahap shift saat ini
+                Rumus gaji & rem harian
               </h3>
               <p className="text-[12px] leading-relaxed font-medium text-amber-950/85 tabular-nums">
-                Kamu di shift ke-{shiftStage.nextShiftNumber}, tahap {shiftStage.durationMin} menit, efisiensi {shiftStage.efficiencyPct}%. Shift makin lama tahapnya, gaji per shift makin besar, tapi gaji per menit sedikit menurun. Skill dan pendidikan menaikkannya lagi.
+                Gaji shift = gaji bulanan profesi ÷ 30 ÷ 10 × bonus pendidikan. Rem harian Kerja + Ekspedisi: 10 kegiatan pertama 100%, ke-11–20 dibayar 50%, ke-21+ dibayar 25% (reset tengah malam waktu setempat). {dailySummary.shortNote}
+              </p>
+              <p className="mt-1.5 text-[11.5px] leading-relaxed font-medium text-amber-950/75 tabular-nums">
+                Tahap durasi saat ini: shift ke-{shiftStage.nextShiftNumber}, durasi {shiftStage.durationMin} menit.
               </p>
             </section>
           </div>

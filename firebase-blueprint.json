@@ -173,6 +173,10 @@
           "type": "object",
           "description": "Optional 7-day daily login reward cycle state: { claimedCount (0..7), lastClaimDate (YYYY-MM-DD | null), lastClaimedAt?, totalClaims? }."
         },
+        "dailyEarnings": {
+          "type": "object",
+          "description": "Optional combined daily Kerja + Ekspedisi earnings counter: { dateKey (YYYY-MM-DD local), count (0..100000) }."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

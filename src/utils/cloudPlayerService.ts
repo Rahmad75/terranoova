@@ -37,6 +37,8 @@ import {
   getCareerLevelFromShifts,
   getCurrencyFactor,
   JOB_BY_ID,
+  roundPayNominal,
+  roundWalletAmount,
   SHIFT_XP_REWARD,
   type ActiveShift,
   type JobId,
@@ -46,6 +48,7 @@ import {
   buildAlmamaterName,
   computeStudyProgress,
   DEFAULT_EDUCATION_STATE,
+  getEducationBonusPct,
   getEducationCostLocal,
   hasEducationAtLeast,
   LESSON_COOLDOWN_MS,
@@ -77,6 +80,7 @@ import {
   type StatusActionId,
 } from '../data/status';
 import {
+  calculateExpeditionFinance,
   EXPEDITION_ENERGY_COST,
   getExpeditionVehicleCostLocal,
   sanitizeActiveExpedition,
@@ -107,6 +111,12 @@ import {
   sanitizeDailyRewardState,
   type DailyRewardState,
 } from '../data/dailyReward';
+import {
+  createDefaultDailyEarningsState,
+  getDailyEarningsMultiplierForActivity,
+  sanitizeDailyEarningsState,
+  type DailyEarningsState,
+} from '../data/dailyEarnings';
 import {
   getActiveActivity,
   type ActiveActivityInfo,
@@ -235,6 +245,7 @@ export interface CloudUserDoc {
   tutorial?: TutorialState | null;
   inventory?: PlayerInventory;
   dailyReward?: DailyRewardState | null;
+  dailyEarnings?: DailyEarningsState | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -266,6 +277,7 @@ export interface HydratedPlayerState {
   tutorial: TutorialState | null;
   inventory: PlayerInventory;
   dailyReward: DailyRewardState;
+  dailyEarnings: DailyEarningsState;
   houseTimerCompleted?: boolean;
 }
 
@@ -334,7 +346,7 @@ function sanitizeActiveShift(raw: unknown): ActiveShift | null {
     jobId: s.jobId as JobId,
     startedAt: Math.floor(s.startedAt),
     endsAt: Math.floor(s.endsAt),
-    expectedPay: Math.round(s.expectedPay),
+    expectedPay: Math.round(s.expectedPay * 100) / 100,
   };
 }
 
@@ -533,7 +545,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
   const walletCurrency = sanitizeWalletCurrency(docData.walletCurrency, docData.citizenshipCode);
   const walletAmount =
     typeof docData.walletAmount === 'number' && Number.isFinite(docData.walletAmount)
-      ? Math.max(0, Math.round(docData.walletAmount))
+      ? Math.max(0, roundWalletAmount(docData.walletAmount, walletCurrency))
       : 0;
   const activeShift = sanitizeActiveShift(docData.activeShift);
   const jobSkills = sanitizeJobSkills(docData.jobSkills);
@@ -583,6 +595,7 @@ export function hydrateFromCloudDoc(docData: CloudUserDoc): HydratedPlayerState 
     tutorial: sanitizeTutorialState(docData.tutorial),
     inventory: sanitizeInventory(docData.inventory),
     dailyReward: sanitizeDailyRewardState(docData.dailyReward),
+    dailyEarnings: sanitizeDailyEarningsState(docData.dailyEarnings),
     houseTimerCompleted,
   };
 }
@@ -943,6 +956,7 @@ export async function createCloudProfileWithUsername(params: {
         tutorial: initialTutorial ? sanitizeTutorialState(initialTutorial) : null,
         inventory: {},
         dailyReward: { ...DEFAULT_DAILY_REWARD_STATE },
+        dailyEarnings: createDefaultDailyEarningsState(),
       },
     };
   } catch (error) {
@@ -1527,6 +1541,7 @@ export function mergeCloudAndLocalState(
       tutorial: cloudState.tutorial,
       inventory: cloudState.inventory,
       dailyReward: cloudState.dailyReward,
+      dailyEarnings: cloudState.dailyEarnings,
       houseTimerCompleted: cloudState.houseTimerCompleted,
     },
     backfillPayload: Object.keys(backfill).length > 0 ? backfill : null,
@@ -1690,7 +1705,7 @@ export async function initializeWalletIfMissing(
         typeof data.walletAmount === 'number' &&
         Number.isFinite(data.walletAmount) &&
         data.walletAmount >= 0;
-      const walletAmount = hasAmount ? Math.round(data.walletAmount!) : 0;
+      const walletAmount = hasAmount ? roundWalletAmount(data.walletAmount!, walletCurrency) : 0;
       if (!hasAmount) patch.walletAmount = 0;
 
       const hasJobSkills =
@@ -1739,7 +1754,7 @@ export async function startJobShiftInCloud(
     jobId: shift.jobId,
     startedAt: Math.floor(Math.max(0, shift.startedAt)),
     endsAt: Math.floor(Math.max(shift.startedAt, shift.endsAt)),
-    expectedPay: Math.max(0, Math.round(shift.expectedPay)),
+    expectedPay: Math.max(0, Math.round(shift.expectedPay * 100) / 100),
   };
 
   try {
@@ -1817,6 +1832,8 @@ export type ClaimShiftResult =
       leveledUp: boolean;
       careerLevel: number;
       careerLevelUp: boolean;
+      dailyEarnings: DailyEarningsState;
+      dailyPct: number;
     }
   | { ok: false; reason: 'already_claimed' | 'not_finished' | 'no_profile'; endsAt?: number };
 
@@ -1824,9 +1841,11 @@ export async function claimJobShiftInCloud(
   uid: string,
   shiftId: string,
   fallbackCountryCode: string,
+  localDateKey?: string,
 ): Promise<ClaimShiftResult> {
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
+  const todayKey = localDateKey || getLocalDateKey();
 
   try {
     return await runTransaction(db, async (tx) => {
@@ -1847,9 +1866,29 @@ export async function claimJobShiftInCloud(
       const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
       const currentWallet =
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
-          ? Math.max(0, Math.round(data.walletAmount))
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
-      const newWalletAmount = clamp(currentWallet + existingShift.expectedPay, 0, 1000000000000);
+
+      // Rumus gaji baru: (gaji bulanan profesi / 30 / 10) × bonus pendidikan × rem harian gabungan.
+      const jobDef = JOB_BY_ID[existingShift.jobId];
+      const factor = getCurrencyFactor(walletCurrency);
+      const educationLevel = normalizeEducationLevel(data.educationLevel);
+      const educationPct = getEducationBonusPct(educationLevel);
+      const rawFullPay = ((jobDef.basePayBnd * factor) / 30 / 10) * (1 + educationPct / 100);
+
+      const currentDaily = sanitizeDailyEarningsState(data.dailyEarnings, todayKey);
+      const activityNumber = currentDaily.count + 1;
+      const dailyMultiplier = getDailyEarningsMultiplierForActivity(activityNumber);
+      const reward = roundPayNominal(rawFullPay * dailyMultiplier, walletCurrency);
+      const nextDailyEarnings: DailyEarningsState = {
+        dateKey: currentDaily.dateKey,
+        count: Math.min(100000, activityNumber),
+      };
+
+      const newWalletAmount = roundWalletAmount(
+        clamp(currentWallet + reward, 0, 1000000000000),
+        walletCurrency,
+      );
 
       const jobSkills = sanitizeJobSkills(data.jobSkills);
       const prevEntry = jobSkills[existingShift.jobId] ?? { totalShift: 0, level: 1 };
@@ -1883,6 +1922,7 @@ export async function claimJobShiftInCloud(
           jobSkills: nextJobSkills,
           xp: newXp,
           level: newLevel,
+          dailyEarnings: nextDailyEarnings,
           updatedAt: serverTimestamp(),
         },
         { merge: true },
@@ -1891,7 +1931,7 @@ export async function claimJobShiftInCloud(
       return {
         ok: true,
         jobId: existingShift.jobId,
-        reward: existingShift.expectedPay,
+        reward,
         walletCurrency,
         walletAmount: newWalletAmount,
         jobSkills: nextJobSkills,
@@ -1901,6 +1941,8 @@ export async function claimJobShiftInCloud(
         leveledUp: newLevel > currentLevel,
         careerLevel: newCareerLevel,
         careerLevelUp: newCareerLevel > prevEntry.level,
+        dailyEarnings: nextDailyEarnings,
+        dailyPct: Math.round(dailyMultiplier * 100),
       } as const;
     });
   } catch (error) {
@@ -1969,7 +2011,7 @@ export async function enrollStudyInCloud(
       const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, fallbackCode);
       const currentWallet =
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
-          ? Math.max(0, Math.round(data.walletAmount))
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
       const costLocal = getEducationCostLocal(
         config.costBnd,
@@ -2389,7 +2431,7 @@ export async function buyExpeditionVehicleInCloud(
       const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
       const currentWallet =
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
-          ? Math.max(0, Math.round(data.walletAmount))
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
       const costPaid = getExpeditionVehicleCostLocal(vehicleId, walletCurrency);
 
@@ -2521,15 +2563,19 @@ export type CompleteExpeditionResult =
       walletAmount: number;
       totalOrders: number;
       status?: PlayerStatus;
+      dailyEarnings: DailyEarningsState;
+      dailyPct: number;
     }
   | { ok: false; reason: 'no_active_trip' | 'not_finished' | 'no_profile'; remainingMs?: number };
 
 export async function completeExpeditionInCloud(
   uid: string,
   fallbackCountryCode: string,
+  localDateKey?: string,
 ): Promise<CompleteExpeditionResult> {
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
+  const todayKey = localDateKey || getLocalDateKey();
 
   try {
     return await runTransaction(db, async (tx) => {
@@ -2550,9 +2596,33 @@ export async function completeExpeditionInCloud(
       const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
       const currentWallet =
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
-          ? Math.max(0, Math.round(data.walletAmount))
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
-      const newWalletAmount = clamp(currentWallet + existing.net, 0, 1000000000000);
+
+      // Hitung ulang memakai skala ongkos Ekspedisi terbaru + rem harian gabungan.
+      const rescaledFinance = calculateExpeditionFinance({
+        emptyKm: existing.emptyKm,
+        deliveryKm: existing.deliveryKm,
+        vehicleId: existing.vehicle,
+        isRental: Boolean(existing.isRental),
+        currencyCode: walletCurrency,
+      });
+      const currentDaily = sanitizeDailyEarningsState(data.dailyEarnings, todayKey);
+      const activityNumber = currentDaily.count + 1;
+      const dailyMultiplier = getDailyEarningsMultiplierForActivity(activityNumber);
+      const paidNet =
+        rescaledFinance.net > 0
+          ? roundPayNominal(rescaledFinance.net * dailyMultiplier, walletCurrency)
+          : rescaledFinance.net;
+      const nextDailyEarnings: DailyEarningsState = {
+        dateKey: currentDaily.dateKey,
+        count: Math.min(100000, activityNumber),
+      };
+
+      const newWalletAmount = roundWalletAmount(
+        clamp(currentWallet + paidNet, 0, 1000000000000),
+        walletCurrency,
+      );
 
       const currentOrders =
         typeof data.expeditionTotalOrders === 'number' && Number.isFinite(data.expeditionTotalOrders)
@@ -2565,6 +2635,7 @@ export async function completeExpeditionInCloud(
         expeditionTotalOrders: newTotalOrders,
         walletCurrency,
         walletAmount: newWalletAmount,
+        dailyEarnings: nextDailyEarnings,
         updatedAt: serverTimestamp(),
       };
 
@@ -2584,10 +2655,12 @@ export async function completeExpeditionInCloud(
 
       return {
         ok: true,
-        netPaid: existing.net,
+        netPaid: paidNet,
         walletCurrency,
         walletAmount: newWalletAmount,
         totalOrders: newTotalOrders,
+        dailyEarnings: nextDailyEarnings,
+        dailyPct: Math.round(dailyMultiplier * 100),
         ...(nextStatus ? { status: nextStatus } : {}),
       } as const;
     });
@@ -2620,7 +2693,7 @@ export async function cancelExpeditionInCloud(
       const walletCurrency = sanitizeWalletCurrency(data.walletCurrency, countryCode);
       const currentWallet =
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
-          ? Math.max(0, Math.round(data.walletAmount))
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
 
       // Order hangus, tidak dapat bayaran, truk kembali ke rumah sebagai garasi.

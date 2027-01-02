@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Clock,
   GraduationCap,
-  Home,
   IdCard,
   Loader2,
   Lock,
@@ -27,7 +26,6 @@ import {
   getGlobalShiftStage,
   getSortedJobOffers,
   getTotalCompletedShifts,
-  HOUSE_BONUS_CAP_PCT,
   JOB_BY_ID,
   SHIFT_XP_REWARD,
   type ActiveShift,
@@ -35,6 +33,10 @@ import {
   type JobId,
   type JobSkillsMap,
 } from '../data/jobs';
+import {
+  getDailyEarningsSummary,
+  type DailyEarningsState,
+} from '../data/dailyEarnings';
 import type { PlayerHouse, PlayerKtp } from '../utils/playerStorage';
 
 interface JobsSheetProps {
@@ -47,6 +49,7 @@ interface JobsSheetProps {
   activeShift: ActiveShift | null;
   jobSkills: JobSkillsMap;
   playerStatus?: { energy: number; mood: number };
+  dailyEarnings?: DailyEarningsState | null;
   onClose: () => void;
   onStartShift: (offer: CalculatedJobOffer) => Promise<void>;
   onClaimShift: (shiftId: string) => Promise<void>;
@@ -68,6 +71,7 @@ export function JobsSheet({
   activeShift,
   jobSkills,
   playerStatus,
+  dailyEarnings = null,
   onClose,
   onStartShift,
   onClaimShift,
@@ -127,6 +131,10 @@ export function JobsSheet({
     return getGlobalShiftStage(getTotalCompletedShifts(jobSkills));
   }, [jobSkills]);
 
+  const dailySummary = useMemo(() => {
+    return getDailyEarningsSummary(dailyEarnings);
+  }, [dailyEarnings]);
+
   const sortedOffers = useMemo(() => {
     return getSortedJobOffers({
       countryCode: ktp?.countryCode ?? '',
@@ -135,9 +143,11 @@ export function JobsSheet({
       house,
       educationLevel,
       playerStatus,
+      dailyMultiplier: dailySummary.nextMultiplier,
     });
   }, [
     ktp?.countryCode,
+    dailySummary.nextMultiplier,
     effectiveCurrency,
     jobSkills,
     house,
@@ -299,6 +309,15 @@ export function JobsSheet({
                     ? ` · naik ke ${shiftStage.nextDurationMin} menit di shift ke-${shiftStage.nextStageAtShift}`
                     : ''}
                 </span>
+              </p>
+
+              <p
+                className={`mt-1 px-1 text-[11px] font-bold flex items-center gap-1.5 tabular-nums ${
+                  dailySummary.remainingFull > 0 ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>{dailySummary.shortNote}</span>
               </p>
 
               {onOpenExpedition && (
@@ -566,79 +585,30 @@ export function JobsSheet({
                       </div>
                     </div>
 
-                    {/* Multipliers breakdown */}
-                    <div className="mt-2.5 rounded-xl bg-slate-50/90 border border-slate-100 p-2.5">
-                      <div className="flex items-center justify-between text-[11px] mb-1.5">
-                        <span className="font-semibold text-slate-500">Upah dasar</span>
+                    {/* Pay breakdown */}
+                    <div className="mt-2.5 rounded-xl bg-slate-50/90 border border-slate-100 p-2.5 space-y-1 text-[10.5px]">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-500">Dasar (bulanan ÷ 30 ÷ 10)</span>
                         <span className="font-bold text-slate-800 tabular-nums">
                           {formatWalletAmount(offer.basePay, offer.currencyCode)}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10.5px]">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Skill Lv.{offer.careerLevel}</span>
-                          <span
-                            className={`font-bold tabular-nums ${
-                              offer.skillPct > 0 ? 'text-sky-700' : 'text-slate-500'
-                            }`}
-                          >
-                            +{offer.skillPct}%
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Bonus pendidikan {educationLevel}</span>
-                          <span
-                            className={`font-bold tabular-nums ${
-                              offer.educationPct > 0 ? 'text-teal-700' : 'text-slate-500'
-                            }`}
-                          >
-                            +{offer.educationPct}%
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Negara</span>
-                          <span
-                            className={`font-bold tabular-nums ${
-                              offer.countryBonusPct > 0 ? 'text-emerald-700' : 'text-slate-500'
-                            }`}
-                          >
-                            +{offer.countryBonusPct}%
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500 inline-flex items-center gap-0.5 truncate">
-                            <Home className="w-2.5 h-2.5 shrink-0" />
-                            Rumah
-                          </span>
-                          <span
-                            className={`font-bold tabular-nums ${
-                              offer.houseBonusPct > 0 ? 'text-amber-700' : 'text-slate-500'
-                            }`}
-                            title={`Maksimal +${HOUSE_BONUS_CAP_PCT}% untuk gaji kerja`}
-                          >
-                            +{offer.houseBonusPct}%
-                          </span>
-                        </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500">Bonus pendidikan {educationLevel}</span>
+                        <span
+                          className={`font-bold tabular-nums ${
+                            offer.educationPct > 0 ? 'text-teal-700' : 'text-slate-500'
+                          }`}
+                        >
+                          +{offer.educationPct}%
+                        </span>
                       </div>
 
-                      {(offer.moodBonusPct > 0 || offer.lowEnergyPenaltyApplied) && (
-                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 space-y-1 text-[10.5px]">
-                          {offer.moodBonusPct > 0 && (
-                            <div className="flex items-center justify-between text-emerald-700 font-bold">
-                              <span>Mood Semangat +{offer.moodBonusPct}%</span>
-                              <span className="tabular-nums">+{offer.moodBonusPct}%</span>
-                            </div>
-                          )}
-                          {offer.lowEnergyPenaltyApplied && (
-                            <div className="flex items-center justify-between text-rose-700 font-bold">
-                              <span>Energi rendah: upah separuh</span>
-                              <span className="tabular-nums">×0,5</span>
-                            </div>
-                          )}
+                      {offer.dailyPct < 100 && (
+                        <div className="flex items-center justify-between text-amber-700 font-bold">
+                          <span>Rem harian (kegiatan ke-{dailySummary.nextActivityNumber})</span>
+                          <span className="tabular-nums">{offer.dailyPct}%</span>
                         </div>
                       )}
                     </div>
@@ -647,7 +617,7 @@ export function JobsSheet({
                     <div className="mt-2.5 flex items-center justify-between gap-2.5">
                       <div className="min-w-0">
                         <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                          Perkiraan gaji (+{offer.totalBonusPct}%)
+                          Gaji shift ({offer.dailyPct < 100 ? `rem ${offer.dailyPct}%` : `+${offer.educationPct}% pend.`})
                         </p>
                         <p
                           className={`text-[15px] font-black tabular-nums leading-tight truncate ${

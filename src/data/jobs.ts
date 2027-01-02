@@ -74,6 +74,9 @@ export interface CalculatedJobOffer {
   moodBonusPct: number;
   lowEnergyPenaltyApplied: boolean;
   finalPay: number;
+  fullShiftPay: number;
+  dailyMultiplier: number;
+  dailyPct: number;
   payPerMinute: number;
   careerLevel: number;
   totalShift: number;
@@ -419,10 +422,42 @@ export function roundCurrencyNominal(raw: number): number {
   return Math.max(1, Math.round(raw));
 }
 
+/**
+ * Rounds earnings/payout amounts neatly per currency:
+ * - High-multiplier currencies (factor >= 100, e.g. IDR, VND, KRW, JPY) use integer rounding.
+ * - High-value currencies (factor < 100, e.g. BND, SGD, USD, EUR) keep up to 2 decimals so small
+ *   shift/trip amounts (e.g. 0.43 BND) are never collapsed into 1 BND.
+ */
+export function roundPayNominal(raw: number, currencyCode: string): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  const factor = getCurrencyFactor(currencyCode);
+  if (factor >= 100) {
+    return roundCurrencyNominal(raw);
+  }
+  return Math.max(0.01, Math.round(raw * 100) / 100);
+}
+
+/** Preserves up to 2 decimal places when storing wallet balances without altering integer balances. */
+export function roundWalletAmount(raw: number, currencyCode?: string): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  if (currencyCode && getCurrencyFactor(currencyCode) >= 100) {
+    return Math.round(raw);
+  }
+  const rounded = Math.round(raw * 100) / 100;
+  return Math.abs(rounded - Math.round(rounded)) < 0.001 ? Math.round(rounded) : rounded;
+}
+
 export function formatWalletAmount(amount: number, currencyCode: string): string {
-  const safeAmount = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
+  const raw = Number.isFinite(amount) ? Math.max(0, amount) : 0;
   const code = (currencyCode || 'USD').toUpperCase();
-  return `${safeAmount.toLocaleString('id-ID')} ${code}`;
+  const hasFraction = Math.abs(raw - Math.round(raw)) > 0.001;
+  const formatted = hasFraction
+    ? (Math.round(raw * 100) / 100).toLocaleString('id-ID', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    : Math.round(raw).toLocaleString('id-ID');
+  return `${formatted} ${code}`;
 }
 
 export function getCareerLevelFromShifts(totalShift: number): number {
@@ -593,16 +628,16 @@ export function calculateJobOffer(params: {
   totalCompletedShifts: number;
   educationLevel?: EducationLevel;
   playerStatus?: { energy: number; mood: number };
+  dailyMultiplier?: number;
 }): CalculatedJobOffer {
   const {
     job,
     countryCode,
     currencyCode,
     jobSkill,
-    house,
     totalCompletedShifts,
     educationLevel = 'SD',
-    playerStatus,
+    dailyMultiplier = 1,
   } = params;
   const factor = getCurrencyFactor(currencyCode);
   const totalShift = Math.max(0, Math.floor(jobSkill.totalShift || 0));
@@ -610,31 +645,19 @@ export function calculateJobOffer(params: {
   const stage = getGlobalShiftStage(totalCompletedShifts);
   const durationMin = stage.durationMin;
 
-  const rawBasePay = job.basePayBnd * factor * durationMin * stage.efficiency;
-  const basePay = roundCurrencyNominal(rawBasePay);
-  const skillPct = Math.min(
-    (MAX_CAREER_LEVEL - 1) * SKILL_BONUS_PER_LEVEL_PCT,
-    (careerLevel - 1) * SKILL_BONUS_PER_LEVEL_PCT,
-  );
+  // Rumus baru: gaji bulanan profesi / 30 / 10 × bonus pendidikan.
+  // Tahap durasi shift tetap mengikuti getGlobalShiftStage.
+  const rawBasePay = (job.basePayBnd * factor) / 30 / 10;
+  const basePay = roundPayNominal(rawBasePay, currencyCode);
   const educationPct = getEducationBonusPct(educationLevel);
   const featured = isCountryFeaturedJob(countryCode, job.id);
-  const countryBonusPct = featured ? COUNTRY_BONUS_PCT : 0;
-  const houseBonusPct = getHouseSalaryBonusPct(house);
 
-  const totalBonusPct = skillPct + educationPct + countryBonusPct + houseBonusPct;
-  const baseAfterBonuses = rawBasePay * (1 + totalBonusPct / 100);
-
-  // Urutan pengaruh Status: bonus Mood (+10%) dulu, baru potongan Energi rendah (×0,5).
-  const moodBonusPct =
-    playerStatus && playerStatus.mood >= MOOD_BONUS_THRESHOLD ? MOOD_BONUS_PCT : 0;
-  const afterMood = moodBonusPct > 0 ? baseAfterBonuses * (1 + moodBonusPct / 100) : baseAfterBonuses;
-  const lowEnergyPenaltyApplied = Boolean(
-    playerStatus && playerStatus.energy < LOW_ENERGY_THRESHOLD,
-  );
-  const afterEnergy = lowEnergyPenaltyApplied ? afterMood * 0.5 : afterMood;
-
-  const finalPay = roundCurrencyNominal(afterEnergy);
-  const payPerMinute = Math.max(1, Math.round(finalPay / durationMin));
+  const rawAfterEducation = rawBasePay * (1 + educationPct / 100);
+  const fullShiftPay = roundPayNominal(rawAfterEducation, currencyCode);
+  const safeDailyMult =
+    Number.isFinite(dailyMultiplier) && dailyMultiplier > 0 ? dailyMultiplier : 1;
+  const finalPay = roundPayNominal(rawAfterEducation * safeDailyMult, currencyCode);
+  const payPerMinute = roundPayNominal(finalPay / durationMin, currencyCode);
   const isLocked = !hasEducationAtLeast(educationLevel, job.requiredEducation);
 
   return {
@@ -642,14 +665,17 @@ export function calculateJobOffer(params: {
     currencyCode: currencyCode.toUpperCase(),
     durationMin,
     basePay,
-    skillPct,
+    skillPct: 0,
     educationPct,
-    countryBonusPct,
-    houseBonusPct,
-    totalBonusPct,
-    moodBonusPct,
-    lowEnergyPenaltyApplied,
+    countryBonusPct: 0,
+    houseBonusPct: 0,
+    totalBonusPct: educationPct,
+    moodBonusPct: 0,
+    lowEnergyPenaltyApplied: false,
     finalPay,
+    fullShiftPay,
+    dailyMultiplier: safeDailyMult,
+    dailyPct: Math.round(safeDailyMult * 100),
     payPerMinute,
     careerLevel,
     totalShift,
@@ -666,6 +692,7 @@ export function getSortedJobOffers(params: {
   house: PlayerHouse | null;
   educationLevel?: EducationLevel;
   playerStatus?: { energy: number; mood: number };
+  dailyMultiplier?: number;
 }): CalculatedJobOffer[] {
   const {
     countryCode,
@@ -674,6 +701,7 @@ export function getSortedJobOffers(params: {
     house,
     educationLevel = 'SD',
     playerStatus,
+    dailyMultiplier = 1,
   } = params;
   const totalCompletedShifts = getTotalCompletedShifts(jobSkills);
   return ALL_JOBS.map((job) =>
@@ -686,6 +714,7 @@ export function getSortedJobOffers(params: {
       totalCompletedShifts,
       educationLevel,
       playerStatus,
+      dailyMultiplier,
     }),
   ).sort((a, b) => {
     if (a.isLocked !== b.isLocked) return a.isLocked ? 1 : -1;

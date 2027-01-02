@@ -123,6 +123,11 @@ import {
   getNextLocalMidnightMs,
   type DailyRewardState,
 } from './data/dailyReward';
+import {
+  createDefaultDailyEarningsState,
+  getLocalDateKey,
+  type DailyEarningsState,
+} from './data/dailyEarnings';
 import { auth } from './firebase';
 import {
   buyExpeditionVehicleInCloud,
@@ -237,6 +242,9 @@ export default function App() {
   const [playerStatus, setPlayerStatus] = useState<PlayerStatus>(DEFAULT_PLAYER_STATUS);
   const [inventory, setInventory] = useState<PlayerInventory>({});
   const [dailyReward, setDailyReward] = useState<DailyRewardState>(DEFAULT_DAILY_REWARD_STATE);
+  const [dailyEarnings, setDailyEarnings] = useState<DailyEarningsState>(() =>
+    createDefaultDailyEarningsState(),
+  );
   const [dailyRewardLoaded, setDailyRewardLoaded] = useState(false);
   const [isDailyRewardOpen, setIsDailyRewardOpen] = useState(false);
   const [lastDailyClaimInfo, setLastDailyClaimInfo] = useState<{
@@ -510,6 +518,7 @@ export default function App() {
           setPlayerStatus(finalState.status);
           setInventory(finalState.inventory);
           setDailyReward(finalState.dailyReward);
+          setDailyEarnings(finalState.dailyEarnings);
           setDailyRewardLoaded(true);
           setExpeditionVehicle(finalState.expedition.vehicle);
           setExpeditionTotalOrders(finalState.expedition.totalOrders);
@@ -589,6 +598,7 @@ export default function App() {
               user.uid,
               finishedShift.shiftId,
               finalState.ktp.countryCode,
+              getLocalDateKey(),
             )
               .then((res) => {
                 if (!active || !res.ok) return;
@@ -596,6 +606,7 @@ export default function App() {
                 setWalletCurrency(res.walletCurrency);
                 setWalletAmount(res.walletAmount);
                 setJobSkills(res.jobSkills);
+                setDailyEarnings(res.dailyEarnings);
                 setProgress((prev) => {
                   const next: PassportProgress = {
                     ...prev,
@@ -635,7 +646,11 @@ export default function App() {
               finalState.expedition.activeTrip.startedAt +
                 finalState.expedition.activeTrip.durationSec * 1000
           ) {
-            void completeExpeditionInCloud(user.uid, finalState.ktp.countryCode)
+            void completeExpeditionInCloud(
+              user.uid,
+              finalState.ktp.countryCode,
+              getLocalDateKey(),
+            )
               .then((res) => {
                 if (!active || !res.ok) return;
                 setActiveExpedition(null);
@@ -643,6 +658,7 @@ export default function App() {
                 setWalletCurrency(res.walletCurrency);
                 setWalletAmount(res.walletAmount);
                 setExpeditionTotalOrders(res.totalOrders);
+                setDailyEarnings(res.dailyEarnings);
                 if (res.status) setPlayerStatus(res.status);
                 setNotice(
                   `Ekspedisi selesai saat kamu keluar! ${formatSignedWalletAmount(res.netPaid, res.walletCurrency)} masuk Dompet.`,
@@ -687,6 +703,7 @@ export default function App() {
               setPlayerStatus(migrated.state.status);
               setInventory(migrated.state.inventory);
               setDailyReward(migrated.state.dailyReward);
+              setDailyEarnings(migrated.state.dailyEarnings);
               setDailyRewardLoaded(true);
               setExpeditionVehicle(migrated.state.expedition.vehicle);
               setExpeditionTotalOrders(migrated.state.expedition.totalOrders);
@@ -865,6 +882,7 @@ export default function App() {
             setPlayerStatus(existing.status);
             setInventory(existing.inventory);
             setDailyReward(existing.dailyReward);
+            setDailyEarnings(existing.dailyEarnings);
             setDailyRewardLoaded(true);
             setExpeditionVehicle(existing.expedition.vehicle);
             setExpeditionTotalOrders(existing.expedition.totalOrders);
@@ -904,6 +922,7 @@ export default function App() {
         setPlayerStatus(result.state.status);
         setInventory(result.state.inventory);
         setDailyReward(result.state.dailyReward);
+        setDailyEarnings(result.state.dailyEarnings);
         setDailyRewardLoaded(true);
         saveLocalTutorialState(authUser.uid, ktpCompletedTut);
         setTutorialState(ktpCompletedTut);
@@ -1840,7 +1859,12 @@ export default function App() {
     async (shiftId: string) => {
       if (!authUser || !ktp) return;
       try {
-        const res = await claimJobShiftInCloud(authUser.uid, shiftId, ktp.countryCode);
+        const res = await claimJobShiftInCloud(
+          authUser.uid,
+          shiftId,
+          ktp.countryCode,
+          getLocalDateKey(),
+        );
         if (!res.ok) {
           if (res.reason === 'already_claimed') {
             setActiveShift(null);
@@ -1854,6 +1878,7 @@ export default function App() {
         setWalletCurrency(res.walletCurrency);
         setWalletAmount(res.walletAmount);
         setJobSkills(res.jobSkills);
+        setDailyEarnings(res.dailyEarnings);
         setProgress((prev) => {
           const next: PassportProgress = {
             ...prev,
@@ -2291,7 +2316,11 @@ export default function App() {
   const handleCompleteExpedition = useCallback(async () => {
     if (!authUser || !ktp) return;
     try {
-      const res = await completeExpeditionInCloud(authUser.uid, ktp.countryCode);
+      const res = await completeExpeditionInCloud(
+        authUser.uid,
+        ktp.countryCode,
+        getLocalDateKey(),
+      );
       if (!res.ok) {
         if (res.reason === 'no_active_trip') {
           setActiveExpedition(null);
@@ -2307,6 +2336,7 @@ export default function App() {
       setWalletCurrency(res.walletCurrency);
       setWalletAmount(res.walletAmount);
       setExpeditionTotalOrders(res.totalOrders);
+      setDailyEarnings(res.dailyEarnings);
       if (res.status) setPlayerStatus(res.status);
       const newLevel = getExpeditionLevelFromOrders(res.totalOrders);
       setNotice(
@@ -2858,6 +2888,7 @@ export default function App() {
         studyCooldown={studyCooldown}
         jobSkills={jobSkills}
         playerStatus={jobPlayerStatus}
+        dailyEarnings={dailyEarnings}
         hasActiveExpedition={Boolean(activeExpedition)}
         onOpenExpedition={handleOpenExpedition}
         onClose={() => setIsJobsOpen(false)}
@@ -2881,6 +2912,7 @@ export default function App() {
         ownedVehicle={expeditionVehicle}
         totalOrders={expeditionTotalOrders}
         activeTrip={activeExpedition}
+        dailyEarnings={dailyEarnings}
         blockingActivity={expeditionBlockingActivity}
         studyCooldown={studyCooldown}
         isFollowingTruck={isFollowingTruck}
@@ -2908,6 +2940,7 @@ export default function App() {
         educationLevel={education.educationLevel}
         walletCurrency={effectiveWalletCurrency}
         jobSkills={jobSkills}
+        dailyEarnings={dailyEarnings}
         onClose={() => setIsGajikuOpen(false)}
         onRequestKtp={() => {
           setIsGajikuOpen(false);

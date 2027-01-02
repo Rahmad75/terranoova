@@ -245,6 +245,14 @@ service cloud.firestore {
         && (!('totalClaims' in dr) || (dr.totalClaims is int && dr.totalClaims >= 0 && dr.totalClaims <= 1000000));
     }
 
+    function isValidDailyEarnings(de) {
+      return de is map
+        && de.keys().hasAll(['dateKey', 'count'])
+        && de.keys().hasOnly(['dateKey', 'count'])
+        && de.dateKey is string && de.dateKey.size() == 10 && de.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && de.count is int && de.count >= 0 && de.count <= 100000;
+    }
+
     function isValidUserData(data) {
       return data.keys().hasAll([
           'uid',
@@ -300,6 +308,7 @@ service cloud.firestore {
           'tutorial',
           'inventory',
           'dailyReward',
+          'dailyEarnings',
           'createdAt',
           'updatedAt'
         ])
@@ -339,6 +348,7 @@ service cloud.firestore {
         && (!('tutorial' in data) || data.tutorial == null || isValidTutorial(data.tutorial))
         && (!('inventory' in data) || isValidInventory(data.inventory))
         && (!('dailyReward' in data) || data.dailyReward == null || isValidDailyReward(data.dailyReward))
+        && (!('dailyEarnings' in data) || data.dailyEarnings == null || isValidDailyEarnings(data.dailyEarnings))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -521,15 +531,16 @@ service cloud.firestore {
             changedKeys().hasOnly(['activeShift', 'updatedAt'])
             && (!('activeShift' in incoming()) || isValidActiveShift(incoming().activeShift))
           )
-          // Action: Claim work shift salary (+walletAmount, +jobSkills, +XP, level, clear activeShift)
+          // Action: Claim work shift salary (+walletAmount, +jobSkills, +XP, level, dailyEarnings, clear activeShift)
           || (
-            changedKeys().hasOnly(['walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'xp', 'level', 'updatedAt'])
+            changedKeys().hasOnly(['walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'xp', 'level', 'dailyEarnings', 'updatedAt'])
             && (!('walletCurrency' in changedKeys()) || isValidWalletCurrency(incoming().walletCurrency))
             && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
             && (!('activeShift' in changedKeys()) || isValidActiveShift(incoming().activeShift))
             && (!('jobSkills' in changedKeys()) || (incoming().jobSkills is map && incoming().jobSkills.size() <= 50))
             && (!('xp' in changedKeys()) || (incoming().xp is int && incoming().xp >= 0 && incoming().xp <= 1000000000))
             && (!('level' in changedKeys()) || (incoming().level is int && incoming().level >= 1 && incoming().level <= 10000))
+            && (!('dailyEarnings' in changedKeys()) || isValidDailyEarnings(incoming().dailyEarnings))
           )
           // Action: Enroll in education level (SMP..S3) with optional tuition deduction & permanent S1 major/almamater
           || (
@@ -578,14 +589,15 @@ service cloud.firestore {
             changedKeys().hasOnly(['expedition', 'updatedAt'])
             && (!('expedition' in incoming()) || isValidExpedition(incoming().expedition))
           )
-          // Action: Complete Ekspedisi order (net pay, total orders, optional energy -10, clear trip)
+          // Action: Complete Ekspedisi order (net pay, total orders, dailyEarnings, optional energy -10, clear trip)
           || (
-            changedKeys().hasOnly(['expedition', 'expeditionTotalOrders', 'walletCurrency', 'walletAmount', 'status', 'updatedAt'])
+            changedKeys().hasOnly(['expedition', 'expeditionTotalOrders', 'walletCurrency', 'walletAmount', 'status', 'dailyEarnings', 'updatedAt'])
             && (!('expedition' in changedKeys()) || isValidExpedition(incoming().expedition))
             && (!('expeditionTotalOrders' in changedKeys()) || (incoming().expeditionTotalOrders is int && incoming().expeditionTotalOrders >= 0 && incoming().expeditionTotalOrders <= 1000000))
             && (!('walletCurrency' in changedKeys()) || isValidWalletCurrency(incoming().walletCurrency))
             && (!('walletAmount' in changedKeys()) || isValidWalletAmount(incoming().walletAmount))
             && (!('status' in changedKeys()) || isValidStatus(incoming().status))
+            && (!('dailyEarnings' in changedKeys()) || isValidDailyEarnings(incoming().dailyEarnings))
           )
           // Action: Cancel Ekspedisi order (10% penalty, clear trip)
           || (
@@ -632,7 +644,7 @@ service cloud.firestore {
           // Action: Safe per-field cloud + local backfill merge on login
           || (
             isValidUserData(incoming())
-            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'inventory', 'dailyReward', 'updatedAt'])
+            && changedKeys().hasOnly(['gold', 'diamond', 'xp', 'level', 'stamps', 'firstHouse', 'avatarId', 'walletCurrency', 'walletAmount', 'activeShift', 'jobSkills', 'educationLevel', 'studyingLevel', 'studyStartedAt', 'studyPointsFromLessons', 'lastLessonAt', 'educationMajor', 'almamater', 'titleVisibility', 'status', 'expeditionVehicle', 'expeditionTotalOrders', 'expedition', 'tutorial', 'inventory', 'dailyReward', 'dailyEarnings', 'updatedAt'])
           )
         );
 

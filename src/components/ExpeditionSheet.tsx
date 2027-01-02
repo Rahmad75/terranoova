@@ -38,7 +38,11 @@ import {
   type ActiveActivityInfo,
 } from '../data/activeActivity';
 import { formatLessonCooldown, type StudyingLevel } from '../data/education';
-import { formatWalletAmount } from '../data/jobs';
+import { formatWalletAmount, roundPayNominal } from '../data/jobs';
+import {
+  getDailyEarningsSummary,
+  type DailyEarningsState,
+} from '../data/dailyEarnings';
 import type { PlayerHouse, PlayerKtp } from '../utils/playerStorage';
 
 interface ExpeditionSheetProps {
@@ -51,6 +55,7 @@ interface ExpeditionSheetProps {
   ownedVehicle: ExpeditionVehicleId | null;
   totalOrders: number;
   activeTrip: ActiveExpedition | null;
+  dailyEarnings?: DailyEarningsState | null;
   blockingActivity?: ActiveActivityInfo | null;
   studyCooldown?: { level: StudyingLevel; cooldownEndsAt: number } | null;
   isFollowingTruck: boolean;
@@ -104,6 +109,7 @@ export function ExpeditionSheet({
   ownedVehicle,
   totalOrders,
   activeTrip,
+  dailyEarnings = null,
   blockingActivity = null,
   studyCooldown = null,
   isFollowingTruck,
@@ -581,6 +587,19 @@ export function ExpeditionSheet({
                 </span>
               </div>
 
+              {(() => {
+                const dailySummary = getDailyEarningsSummary(dailyEarnings);
+                return (
+                  <p
+                    className={`px-1 text-[11px] font-bold tabular-nums ${
+                      dailySummary.remainingFull > 0 ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {dailySummary.shortNote}
+                  </p>
+                );
+              })()}
+
               {blockingActivity ? (
                 <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
                   <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -607,7 +626,12 @@ export function ExpeditionSheet({
                 const isBlockedByOther = Boolean(blockingActivity);
                 const isDisabled =
                   Boolean(activeTrip) || isBlockedByOther || alreadyTaken || takingOrderId !== null;
-                const isLoss = order.net < 0;
+                const dailySummary = getDailyEarningsSummary(dailyEarnings);
+                const effectiveNet =
+                  order.net > 0
+                    ? roundPayNominal(order.net * dailySummary.nextMultiplier, effectiveCurrency)
+                    : order.net;
+                const isLoss = effectiveNet < 0;
 
                 return (
                   <article
@@ -684,13 +708,15 @@ export function ExpeditionSheet({
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="text-slate-500 font-semibold">Untung Bersih</p>
+                        <p className="text-slate-500 font-semibold">
+                          Untung Bersih{dailySummary.nextPct < 100 && order.net > 0 ? ` (${dailySummary.nextPct}%)` : ''}
+                        </p>
                         <p
                           className={`font-black tabular-nums ${
                             isLoss ? 'text-rose-600' : 'text-emerald-700'
                           }`}
                         >
-                          {formatSignedWalletAmount(order.net, effectiveCurrency)}
+                          {formatSignedWalletAmount(effectiveNet, effectiveCurrency)}
                         </p>
                       </div>
                     </div>

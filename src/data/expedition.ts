@@ -1,4 +1,4 @@
-import { getCurrencyFactor } from './jobs';
+import { getCurrencyFactor, roundPayNominal, roundWalletAmount } from './jobs';
 import { getCareerTitleName } from './titles';
 import { getExpeditionCitiesForCountry, type ExpeditionCity } from './expeditionCities';
 
@@ -55,7 +55,7 @@ export const EXPEDITION_VEHICLE_LIST: ExpeditionVehicleDef[] = [
   EXPEDITION_VEHICLES.trailer,
 ];
 
-export const RENTAL_PICKUP_COST_BND = 40;
+export const RENTAL_PICKUP_COST_BND = 0.15;
 export const EXPEDITION_ORDER_BOARD_COUNT = 5;
 export const EXPEDITION_BOARD_REFRESH_MS = 10 * 60 * 1000;
 export const EXPEDITION_TIME_COMPRESSION = 12;
@@ -134,7 +134,7 @@ export function getExpeditionVehicleCostLocal(
 
 export function getExpeditionRentalCostLocal(currencyCode: string): number {
   const factor = getCurrencyFactor(currencyCode);
-  return Math.max(1, Math.round(RENTAL_PICKUP_COST_BND * factor));
+  return roundPayNominal(RENTAL_PICKUP_COST_BND * factor, currencyCode);
 }
 
 export function getExpeditionLevelFromOrders(totalOrders: number): number {
@@ -170,21 +170,33 @@ export function calculateExpeditionFinance(params: {
   const factor = getCurrencyFactor(currencyCode);
   const multiplier = EXPEDITION_VEHICLES[vehicleId].payMultiplier;
 
-  const paymentBnd = (deliveryKm * 1.2 + 30) * multiplier;
-  const costBnd = (emptyKm + deliveryKm) * 0.55 + (isRental ? RENTAL_PICKUP_COST_BND : 0);
+  // Skala baru (~1/100 rumus lama) supaya penghasilan Ekspedisi per jam seimbang dengan Kerja.
+  const paymentBnd = (deliveryKm * 0.012 + 0.3) * multiplier;
+  const costBnd = (emptyKm + deliveryKm) * 0.005 + (isRental ? RENTAL_PICKUP_COST_BND : 0);
 
-  const payment = Math.round(paymentBnd * factor);
-  const cost = Math.round(costBnd * factor);
-  const net = payment - cost;
+  const payment = roundPayNominal(paymentBnd * factor, currencyCode);
+  const cost = roundPayNominal(costBnd * factor, currencyCode);
+  const rawNet = payment - cost;
+  const net =
+    rawNet >= 0
+      ? roundWalletAmount(rawNet, currencyCode)
+      : -roundWalletAmount(Math.abs(rawNet), currencyCode);
   return { payment, cost, net };
 }
 
 export function formatSignedWalletAmount(amount: number, currencyCode: string): string {
-  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const safe = Number.isFinite(amount) ? amount : 0;
   const code = (currencyCode || 'USD').toUpperCase();
-  const abs = Math.abs(safe).toLocaleString('id-ID');
-  if (safe < 0) return `-${abs} ${code}`;
-  if (safe > 0) return `+${abs} ${code}`;
+  const absRaw = Math.abs(safe);
+  const hasFraction = Math.abs(absRaw - Math.round(absRaw)) > 0.001;
+  const abs = hasFraction
+    ? (Math.round(absRaw * 100) / 100).toLocaleString('id-ID', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    : Math.round(absRaw).toLocaleString('id-ID');
+  if (safe < -0.001) return `-${abs} ${code}`;
+  if (safe > 0.001) return `+${abs} ${code}`;
   return `0 ${code}`;
 }
 
@@ -768,9 +780,9 @@ export function serializeExpeditionForFirestore(trip: ActiveExpedition): CloudEx
     toCity: (trip.toCity || '-').trim().slice(0, 100) || '-',
     emptyKm: Math.max(0, Math.min(50000, Number.isFinite(trip.emptyKm) ? trip.emptyKm : 0)),
     deliveryKm: Math.max(0.1, Math.min(50000, Number.isFinite(trip.deliveryKm) ? trip.deliveryKm : 1)),
-    payment: Math.max(0, Math.min(1000000000000, Math.round(Number.isFinite(trip.payment) ? trip.payment : 0))),
-    cost: Math.max(0, Math.min(1000000000000, Math.round(Number.isFinite(trip.cost) ? trip.cost : 0))),
-    net: Math.max(-1000000000000, Math.min(1000000000000, Math.round(Number.isFinite(trip.net) ? trip.net : 0))),
+    payment: Math.max(0, Math.min(1000000000000, Math.round((Number.isFinite(trip.payment) ? trip.payment : 0) * 100) / 100)),
+    cost: Math.max(0, Math.min(1000000000000, Math.round((Number.isFinite(trip.cost) ? trip.cost : 0) * 100) / 100)),
+    net: Math.max(-1000000000000, Math.min(1000000000000, Math.round((Number.isFinite(trip.net) ? trip.net : 0) * 100) / 100)),
     vehicle: trip.vehicle,
     isRental: Boolean(trip.isRental),
     startedAt: Math.floor(Math.max(0, Number.isFinite(trip.startedAt) ? trip.startedAt : Date.now())),
@@ -839,9 +851,9 @@ export function sanitizeActiveExpedition(raw: unknown): ActiveExpedition | null 
     toCity: r.toCity,
     emptyKm: Math.max(0, r.emptyKm),
     deliveryKm: Math.max(0.1, r.deliveryKm),
-    payment: Math.round(r.payment),
-    cost: Math.round(r.cost),
-    net: Math.round(r.net),
+    payment: Math.round(r.payment * 100) / 100,
+    cost: Math.round(r.cost * 100) / 100,
+    net: Math.round(r.net * 100) / 100,
     vehicle,
     isRental: typeof r.isRental === 'boolean' ? r.isRental : false,
     startedAt: Math.floor(r.startedAt),
