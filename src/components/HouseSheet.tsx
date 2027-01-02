@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowUpCircle,
   Building2,
   Clock,
+  Coins,
   Crown,
   Diamond,
   Eye,
@@ -37,6 +39,13 @@ import {
 } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
 import { getCountryPriceIndex } from '../data/countryEconomy';
+import {
+  calculateGoldTradeTotal,
+  formatUsdPerGram,
+  getGoldPricesInCurrency,
+  GOLD_SELL_DISCOUNT_PCT,
+} from '../data/goldMarket';
+import { formatWalletAmount } from '../data/jobs';
 import { HouseExternalLinks } from './HouseMapLinks';
 import { HouseModelPreview } from './HouseModelPreview';
 
@@ -46,6 +55,9 @@ interface HouseSheetProps {
   citizenshipName: string;
   gold: number;
   diamond: number;
+  walletCurrency: string;
+  walletAmount: number;
+  hasKtp: boolean;
   suggestions: HouseSuggestion[];
   isScanningSuggestions: boolean;
   rerollsUsedToday: number;
@@ -56,6 +68,223 @@ interface HouseSheetProps {
   onFlyToHouse: () => void;
   onStartUpgrade: () => void;
   onInstantFinish: () => void;
+  onTradeGold: (mode: 'buy' | 'sell', quantity: number) => Promise<{ ok: boolean; error?: string }>;
+}
+
+interface GoldExchangeCardProps {
+  gold: number;
+  walletCurrency: string;
+  walletAmount: number;
+  hasKtp: boolean;
+  onTradeGold: (mode: 'buy' | 'sell', quantity: number) => Promise<{ ok: boolean; error?: string }>;
+}
+
+function GoldExchangeCard({
+  gold,
+  walletCurrency,
+  walletAmount,
+  hasKtp,
+  onTradeGold,
+}: GoldExchangeCardProps) {
+  const [amountInput, setAmountInput] = useState('1');
+  const [isBusy, setIsBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(
+    null,
+  );
+
+  const prices = getGoldPricesInCurrency(walletCurrency);
+  const parsedQty = Number(amountInput.trim());
+  const isValidQty = Number.isInteger(parsedQty) && parsedQty > 0;
+  const safeQty = isValidQty ? parsedQty : 0;
+  const buyTotal = calculateGoldTradeTotal(safeQty, prices.buyPricePerGold, prices.currencyCode);
+  const sellTotal = calculateGoldTradeTotal(safeQty, prices.sellPricePerGold, prices.currencyCode);
+
+  const canBuy = hasKtp && isValidQty && walletAmount >= buyTotal && !isBusy;
+  const canSell = hasKtp && isValidQty && gold >= safeQty && !isBusy;
+
+  const handleTrade = async (mode: 'buy' | 'sell') => {
+    setFeedback(null);
+    if (!hasKtp) {
+      setFeedback({ type: 'error', text: 'Buat KTP terlebih dahulu untuk menukar Gold.' });
+      return;
+    }
+    if (!isValidQty) {
+      setFeedback({ type: 'error', text: 'Masukkan jumlah Gold bulat lebih dari 0.' });
+      return;
+    }
+    if (mode === 'buy' && walletAmount < buyTotal) {
+      setFeedback({
+        type: 'error',
+        text: `Dompet tidak cukup (butuh ${formatWalletAmount(buyTotal, prices.currencyCode)}).`,
+      });
+      return;
+    }
+    if (mode === 'sell' && safeQty > gold) {
+      setFeedback({
+        type: 'error',
+        text: `Gold tidak cukup (kamu punya ${gold} Gold).`,
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const res = await onTradeGold(mode, safeQty);
+      if (res.ok) {
+        setFeedback({
+          type: 'success',
+          text:
+            mode === 'buy'
+              ? `Berhasil membeli ${safeQty} Gold (${formatWalletAmount(buyTotal, prices.currencyCode)}).`
+              : `Berhasil menjual ${safeQty} Gold (+${formatWalletAmount(sellTotal, prices.currencyCode)}).`,
+        });
+      } else {
+        setFeedback({ type: 'error', text: res.error || 'Gagal memproses transaksi Gold.' });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="inline-flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+            <ArrowLeftRight className="w-4 h-4" strokeWidth={2.2} />
+          </div>
+          <div className="min-w-0">
+            <h4 className="text-[13.5px] font-extrabold text-slate-900 leading-tight">
+              Tukar Gold
+            </h4>
+            <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
+              Harga emas dunia: {formatUsdPerGram(prices.usdPerGram)}
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[10.5px] font-extrabold tabular-nums shrink-0">
+          <Coins className="w-3 h-3 text-amber-600" />
+          1 Gold = 0,01 g
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div className="px-3 py-2 rounded-xl bg-white border border-slate-200/80 min-w-0">
+          <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+            Harga Beli / 1 Gold
+          </p>
+          <p className="text-[13px] font-extrabold text-slate-900 tabular-nums truncate">
+            {formatWalletAmount(prices.buyPricePerGold, prices.currencyCode)}
+          </p>
+        </div>
+        <div className="px-3 py-2 rounded-xl bg-white border border-slate-200/80 min-w-0">
+          <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+            Harga Jual (-{GOLD_SELL_DISCOUNT_PCT}%)
+          </p>
+          <p className="text-[13px] font-extrabold text-emerald-700 tabular-nums truncate">
+            {formatWalletAmount(prices.sellPricePerGold, prices.currencyCode)}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600 px-0.5 tabular-nums">
+        <span>Gold: {gold.toLocaleString('id-ID')}</span>
+        <span>Dompet: {formatWalletAmount(walletAmount, prices.currencyCode)}</span>
+      </div>
+
+      <div className="space-y-2">
+        <label className="block">
+          <span className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+            Jumlah Gold
+          </span>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={amountInput}
+            onChange={(e) => {
+              const digits = e.target.value.replace(/[^0-9]/g, '');
+              setAmountInput(digits);
+              setFeedback(null);
+            }}
+            placeholder="Contoh: 1"
+            className="mt-1 w-full h-10 px-3 rounded-xl bg-white border border-slate-200 text-[13.5px] font-extrabold text-slate-900 tabular-nums focus:outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100"
+          />
+        </label>
+
+        {isValidQty && (
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500 px-0.5 tabular-nums">
+            <span>Beli: {formatWalletAmount(buyTotal, prices.currencyCode)}</span>
+            <span>Jual: {formatWalletAmount(sellTotal, prices.currencyCode)}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={!canBuy}
+            onClick={() => void handleTrade('buy')}
+            className={`h-10 rounded-xl text-[12.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all ${
+              canBuy
+                ? 'bg-amber-500 hover:bg-amber-600 active:scale-[0.98] text-white shadow-sm cursor-pointer'
+                : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+            }`}
+          >
+            {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+            <span>Beli Gold</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canSell}
+            onClick={() => void handleTrade('sell')}
+            className={`h-10 rounded-xl text-[12.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all ${
+              canSell
+                ? 'bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white shadow-sm cursor-pointer'
+                : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+            }`}
+          >
+            {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+            <span>Jual Gold</span>
+          </button>
+        </div>
+
+        {!hasKtp ? (
+          <p className="text-[11px] font-semibold text-slate-500">
+            Buat KTP terlebih dahulu untuk menukar Gold.
+          </p>
+        ) : !isValidQty ? (
+          <p className="text-[11px] font-semibold text-amber-700">
+            Jumlah Gold harus lebih dari 0.
+          </p>
+        ) : walletAmount < buyTotal && safeQty > gold ? (
+          <p className="text-[11px] font-semibold text-slate-500">
+            Dompet kurang untuk beli & Gold kurang untuk jual jumlah ini.
+          </p>
+        ) : walletAmount < buyTotal ? (
+          <p className="text-[11px] font-semibold text-slate-500">
+            Dompet kurang untuk membeli {safeQty} Gold.
+          </p>
+        ) : safeQty > gold ? (
+          <p className="text-[11px] font-semibold text-slate-500">
+            Gold tidak cukup untuk menjual {safeQty} Gold.
+          </p>
+        ) : null}
+
+        {feedback && (
+          <p
+            className={`text-[11.5px] font-bold px-2.5 py-1.5 rounded-xl border ${
+              feedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            {feedback.text}
+          </p>
+        )}
+      </div>
+    </div>
+  );
 }
 
 const CATEGORY_META: Record<
@@ -88,6 +317,9 @@ export function HouseSheet({
   citizenshipName,
   gold,
   diamond,
+  walletCurrency,
+  walletAmount,
+  hasKtp,
   suggestions,
   isScanningSuggestions,
   rerollsUsedToday,
@@ -98,6 +330,7 @@ export function HouseSheet({
   onFlyToHouse,
   onStartUpgrade,
   onInstantFinish,
+  onTradeGold,
 }: HouseSheetProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -552,6 +785,15 @@ export function HouseSheet({
                 </div>
               )}
 
+              {/* Tukar Gold */}
+              <GoldExchangeCard
+                gold={gold}
+                walletCurrency={walletCurrency}
+                walletAmount={walletAmount}
+                hasKtp={hasKtp}
+                onTradeGold={onTradeGold}
+              />
+
               {/* Compact 10-level roadmap */}
               <div className="pt-1">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
@@ -601,6 +843,16 @@ export function HouseSheet({
                 </div>
               </div>
             </>
+          )}
+
+          {(!house || !currentDef) && (
+            <GoldExchangeCard
+              gold={gold}
+              walletCurrency={walletCurrency}
+              walletAmount={walletAmount}
+              hasKtp={hasKtp}
+              onTradeGold={onTradeGold}
+            />
           )}
         </div>
       </div>

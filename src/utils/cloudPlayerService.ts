@@ -15,6 +15,10 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ALL_COUNTRIES } from '../data/countries';
 import { getCountryWageIndex } from '../data/countryEconomy';
 import {
+  calculateGoldTradeTotal,
+  getGoldPricesInCurrency,
+} from '../data/goldMarket';
+import {
   calculateLevel,
   loadPassportProgress,
   PASSPORT_STORAGE_KEY,
@@ -3375,5 +3379,156 @@ export async function claimDailyRewardInCloud(
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
 }
+
+export type TradeGoldMode = 'buy' | 'sell';
+
+export type TradeGoldResult =
+  | {
+      ok: true;
+      mode: TradeGoldMode;
+      quantity: number;
+      gold: number;
+      walletCurrency: string;
+      walletAmount: number;
+      unitPrice: number;
+      totalAmount: number;
+    }
+  | {
+      ok: false;
+      reason:
+        | 'invalid_quantity'
+        | 'insufficient_wallet'
+        | 'insufficient_gold'
+        | 'no_profile';
+      gold?: number;
+      walletCurrency?: string;
+      walletAmount?: number;
+      requiredAmount?: number;
+    };
+
+export async function tradeGoldInCloud(
+  uid: string,
+  mode: TradeGoldMode,
+  rawQuantity: number,
+  ktpCountryCode: string,
+): Promise<TradeGoldResult> {
+  const quantity = Math.floor(Number(rawQuantity));
+  if (!Number.isFinite(rawQuantity) || rawQuantity <= 0 || quantity <= 0 || quantity !== rawQuantity) {
+    return { ok: false, reason: 'invalid_quantity' };
+  }
+
+  const userRef = doc(db, 'users', uid);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        return { ok: false as const, reason: 'no_profile' as const };
+      }
+
+      const data = snap.data() as CloudUserDoc;
+      const walletCurrency = sanitizeWalletCurrency(
+        data.walletCurrency,
+        data.citizenshipCode || ktpCountryCode,
+      );
+      const currentWallet =
+        typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
+          : 0;
+      const currentGold =
+        typeof data.gold === 'number' && Number.isFinite(data.gold)
+          ? Math.max(0, Math.floor(data.gold))
+          : 0;
+
+      const prices = getGoldPricesInCurrency(walletCurrency);
+
+      if (mode === 'buy') {
+        const unitPrice = prices.buyPricePerGold;
+        const totalAmount = calculateGoldTradeTotal(quantity, unitPrice, walletCurrency);
+        if (currentWallet < totalAmount) {
+          return {
+            ok: false as const,
+            reason: 'insufficient_wallet' as const,
+            gold: currentGold,
+            walletCurrency,
+            walletAmount: currentWallet,
+            requiredAmount: totalAmount,
+          };
+        }
+
+        const nextWallet = roundWalletAmount(
+          clamp(currentWallet - totalAmount, 0, 1000000000000),
+          walletCurrency,
+        );
+        const nextGold = clamp(currentGold + quantity, 0, 1000000000);
+
+        tx.set(
+          userRef,
+          {
+            gold: nextGold,
+            walletCurrency,
+            walletAmount: nextWallet,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+
+        return {
+          ok: true as const,
+          mode,
+          quantity,
+          gold: nextGold,
+          walletCurrency,
+          walletAmount: nextWallet,
+          unitPrice,
+          totalAmount,
+        };
+      }
+
+      if (quantity > currentGold) {
+        return {
+          ok: false as const,
+          reason: 'insufficient_gold' as const,
+          gold: currentGold,
+          walletCurrency,
+          walletAmount: currentWallet,
+          requiredAmount: quantity,
+        };
+      }
+
+      const unitPrice = prices.sellPricePerGold;
+      const totalAmount = calculateGoldTradeTotal(quantity, unitPrice, walletCurrency);
+      const nextWallet = roundWalletAmount(
+        clamp(currentWallet + totalAmount, 0, 1000000000000),
+        walletCurrency,
+      );
+      const nextGold = clamp(currentGold - quantity, 0, 1000000000);
+
+      tx.set(
+        userRef,
+        {
+          gold: nextGold,
+          walletCurrency,
+          walletAmount: nextWallet,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      return {
+        ok: true as const,
+        mode,
+        quantity,
+        gold: nextGold,
+        walletCurrency,
+        walletAmount: nextWallet,
+        unitPrice,
+        totalAmount,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
 
 

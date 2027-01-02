@@ -169,6 +169,7 @@ import {
   syncHouseToCloud,
   syncPublicHouseToCloud,
   syncStampToCloud,
+  tradeGoldInCloud,
   useInventoryItemInCloud,
   type PublicHouse,
 } from './utils/cloudPlayerService';
@@ -2066,6 +2067,64 @@ export default function App() {
     [authUser, ktp, walletCurrency],
   );
 
+  const handleTradeGold = useCallback(
+    async (
+      mode: 'buy' | 'sell',
+      quantity: number,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!authUser || !ktp) {
+        return { ok: false, error: 'Buat KTP terlebih dahulu untuk menukar Gold.' };
+      }
+      if (!Number.isInteger(quantity) || quantity <= 0) {
+        return { ok: false, error: 'Jumlah Gold harus lebih dari 0.' };
+      }
+      try {
+        const res = await tradeGoldInCloud(authUser.uid, mode, quantity, ktp.countryCode);
+        if (!res.ok) {
+          if (res.reason === 'insufficient_wallet') {
+            return {
+              ok: false,
+              error: `Dompet tidak cukup (butuh ${formatWalletAmount(
+                res.requiredAmount ?? 0,
+                res.walletCurrency ?? (walletCurrency || getCountryCurrencyCode(ktp.countryCode)),
+              )}).`,
+            };
+          }
+          if (res.reason === 'insufficient_gold') {
+            return {
+              ok: false,
+              error: `Gold tidak cukup (kamu punya ${res.gold ?? progress.gold} Gold).`,
+            };
+          }
+          if (res.reason === 'invalid_quantity') {
+            return { ok: false, error: 'Jumlah Gold harus lebih dari 0.' };
+          }
+          return { ok: false, error: 'Profil pemain belum ditemukan.' };
+        }
+
+        setWalletCurrency(res.walletCurrency);
+        setWalletAmount(res.walletAmount);
+        setProgress((prev) => {
+          const next: PassportProgress = {
+            ...prev,
+            gold: res.gold,
+          };
+          savePassportProgress(next);
+          return next;
+        });
+        setNotice(
+          mode === 'buy'
+            ? `Berhasil membeli ${res.quantity} Gold!`
+            : `Berhasil menjual ${res.quantity} Gold (+${formatWalletAmount(res.totalAmount, res.walletCurrency)})!`,
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Gagal menyimpan transaksi Gold. Coba lagi.' };
+      }
+    },
+    [authUser, ktp, walletCurrency, progress.gold],
+  );
+
   const handleUseInventoryItem = useCallback(
     async (itemId: ShopItemId): Promise<boolean> => {
       if (!authUser || !ktp) {
@@ -2802,6 +2861,9 @@ export default function App() {
         citizenshipName={citizenshipCountry?.name ?? ktp?.countryCode ?? '-'}
         gold={progress.gold}
         diamond={progress.diamond}
+        walletCurrency={effectiveWalletCurrency}
+        walletAmount={walletAmount}
+        hasKtp={Boolean(authUser && ktp)}
         suggestions={suggestions}
         isScanningSuggestions={isScanningSuggestions}
         rerollsUsedToday={suggestionQuota.rerollsUsed}
@@ -2812,6 +2874,7 @@ export default function App() {
         onFlyToHouse={handleFlyToHouse}
         onStartUpgrade={handleStartUpgrade}
         onInstantFinish={handleInstantFinish}
+        onTradeGold={handleTradeGold}
       />
 
       {/* Profile, KTP & Passport Collection Sheet (Menu Diri) */}
