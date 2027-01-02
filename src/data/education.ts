@@ -1,4 +1,5 @@
 import { ALL_COUNTRIES, getContinentById, type Country } from './countries';
+import { getCountryPriceIndex } from './countryEconomy';
 
 export type EducationLevel = 'SD' | 'SMP' | 'SMA' | 'Diploma' | 'S1' | 'S2' | 'S3';
 export type StudyingLevel = 'SMP' | 'SMA' | 'Diploma' | 'S1' | 'S2' | 'S3';
@@ -367,11 +368,16 @@ export function getNextEducationLevelDef(
   return EDUCATION_LEVELS[idx + 1];
 }
 
-export function getEducationCostLocal(costBnd: number, currencyFactor: number): number {
+export function getEducationCostLocal(
+  costBnd: number,
+  currencyFactor: number,
+  countryCode?: string,
+): number {
   if (!Number.isFinite(costBnd) || costBnd <= 0) return 0;
   const safeFactor =
     Number.isFinite(currencyFactor) && currencyFactor > 0 ? currencyFactor : 1;
-  return Math.max(0, Math.round(costBnd * safeFactor));
+  const priceIndex = countryCode ? getCountryPriceIndex(countryCode) : 1;
+  return Math.max(1, Math.round(costBnd * safeFactor * priceIndex));
 }
 
 export function hasEducationAtLeast(

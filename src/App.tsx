@@ -128,6 +128,7 @@ import {
   getLocalDateKey,
   type DailyEarningsState,
 } from './data/dailyEarnings';
+import { getCountryPriceIndex } from './data/countryEconomy';
 import { auth } from './firebase';
 import {
   buyExpeditionVehicleInCloud,
@@ -1312,6 +1313,7 @@ export default function App() {
     const effectiveCost = getDiscountedUpgradeCost(
       nextDef.costGold,
       house.upgradeDiscountPct ?? 0,
+      getCountryPriceIndex(house.countryCode),
     );
     const updatedProgress = spendGoldInProgress(progress, effectiveCost);
     if (!updatedProgress) return;
@@ -2245,6 +2247,7 @@ export default function App() {
           garageLng: playerHouse.lng,
           garageLat: playerHouse.lat,
           currencyCode: cur,
+          countryCode: ktp.countryCode,
         });
         const newTrip: ActiveExpedition = {
           orderId: order.orderId,

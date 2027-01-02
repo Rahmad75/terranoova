@@ -497,7 +497,11 @@ export function BelajarSheet({
                   lvl.id !== 'SD';
                 const isFutureLocked = !isCompleted && !isStudying && !isNextEligible;
 
-                const costLocal = getEducationCostLocal(lvl.costBnd, currencyFactor);
+                const costLocal = getEducationCostLocal(
+                  lvl.costBnd,
+                  currencyFactor,
+                  ktp?.countryCode,
+                );
                 const isFree = costLocal === 0;
                 const shortfall = Math.max(0, costLocal - walletAmount);
                 const hasEnoughFunds = walletAmount >= costLocal;

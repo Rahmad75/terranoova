@@ -13,6 +13,7 @@ import {
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { ALL_COUNTRIES } from '../data/countries';
+import { getCountryWageIndex } from '../data/countryEconomy';
 import {
   calculateLevel,
   loadPassportProgress,
@@ -1869,12 +1870,14 @@ export async function claimJobShiftInCloud(
           ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
 
-      // Rumus gaji baru: (gaji bulanan profesi / 30 / 10) × bonus pendidikan × rem harian gabungan.
+      // Rumus gaji baru: (gaji bulanan profesi / 30 / 10) × indeks upah negara × bonus pendidikan × rem harian gabungan.
       const jobDef = JOB_BY_ID[existingShift.jobId];
       const factor = getCurrencyFactor(walletCurrency);
+      const wageIndex = getCountryWageIndex(countryCode);
       const educationLevel = normalizeEducationLevel(data.educationLevel);
       const educationPct = getEducationBonusPct(educationLevel);
-      const rawFullPay = ((jobDef.basePayBnd * factor) / 30 / 10) * (1 + educationPct / 100);
+      const rawFullPay =
+        ((jobDef.basePayBnd * factor) / 30 / 10) * wageIndex * (1 + educationPct / 100);
 
       const currentDaily = sanitizeDailyEarningsState(data.dailyEarnings, todayKey);
       const activityNumber = currentDaily.count + 1;
@@ -2016,6 +2019,7 @@ export async function enrollStudyInCloud(
       const costLocal = getEducationCostLocal(
         config.costBnd,
         getCurrencyFactor(walletCurrency),
+        fallbackCode,
       );
 
       if (currentWallet < costLocal) {
@@ -2606,6 +2610,7 @@ export async function completeExpeditionInCloud(
         vehicleId: existing.vehicle,
         isRental: Boolean(existing.isRental),
         currencyCode: walletCurrency,
+        countryCode,
       });
       const currentDaily = sanitizeDailyEarningsState(data.dailyEarnings, todayKey);
       const activityNumber = currentDaily.count + 1;
@@ -3149,9 +3154,13 @@ export async function buyShopItemInCloud(
       );
       const currentWallet =
         typeof data.walletAmount === 'number' && Number.isFinite(data.walletAmount)
-          ? Math.max(0, data.walletAmount)
+          ? Math.max(0, roundWalletAmount(data.walletAmount, walletCurrency))
           : 0;
-      const price = getShopItemPriceLocal(itemId, walletCurrency);
+      const price = getShopItemPriceLocal(
+        itemId,
+        walletCurrency,
+        data.citizenshipCode || ktpCountryCode,
+      );
       if (currentWallet < price) {
         return {
           ok: false as const,
@@ -3159,7 +3168,7 @@ export async function buyShopItemInCloud(
           walletCurrency,
           walletAmount: currentWallet,
           requiredCost: price,
-          shortage: Math.max(0, Math.round(price - currentWallet)),
+          shortage: Math.max(0, roundWalletAmount(price - currentWallet, walletCurrency)),
         };
       }
       const currentInventory = sanitizeInventory(data.inventory);
@@ -3171,7 +3180,10 @@ export async function buyShopItemInCloud(
         ...currentInventory,
         [itemId]: Math.min(MAX_ITEM_STACK, currentQty + 1),
       };
-      const nextWallet = clamp(Math.round(currentWallet - price), 0, 1000000000000);
+      const nextWallet = roundWalletAmount(
+        clamp(currentWallet - price, 0, 1000000000000),
+        walletCurrency,
+      );
       tx.set(
         userRef,
         {

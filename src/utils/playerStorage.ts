@@ -94,9 +94,15 @@ export function evaluateBuildingClaim(areaM2: number): BuildingClaimEvaluation {
   };
 }
 
-export function getDiscountedUpgradeCost(baseCostGold: number, upgradeDiscountPct = 0): number {
-  if (baseCostGold <= 0 || upgradeDiscountPct <= 0) return baseCostGold;
-  return Math.max(1, Math.round(baseCostGold * (1 - upgradeDiscountPct / 100)));
+export function getDiscountedUpgradeCost(
+  baseCostGold: number,
+  upgradeDiscountPct = 0,
+  priceIndex = 1,
+): number {
+  if (baseCostGold <= 0) return 0;
+  const safeDiscount = Math.max(0, Math.min(90, upgradeDiscountPct));
+  const safePriceIndex = Number.isFinite(priceIndex) && priceIndex > 0 ? priceIndex : 1;
+  return Math.max(1, Math.round(baseCostGold * (1 - safeDiscount / 100) * safePriceIndex));
 }
 
 export type HouseMarketStatus = 'tidak_dijual' | 'dijual' | 'disewakan';

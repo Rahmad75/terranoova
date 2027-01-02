@@ -1,4 +1,5 @@
 import { getCurrencyFactor, roundPayNominal, roundWalletAmount } from './jobs';
+import { getCountryWageIndex } from './countryEconomy';
 import { getCareerTitleName } from './titles';
 import { getExpeditionCitiesForCountry, type ExpeditionCity } from './expeditionCities';
 
@@ -165,13 +166,15 @@ export function calculateExpeditionFinance(params: {
   vehicleId: ExpeditionVehicleId;
   isRental: boolean;
   currencyCode: string;
+  countryCode?: string;
 }): { payment: number; cost: number; net: number } {
-  const { emptyKm, deliveryKm, vehicleId, isRental, currencyCode } = params;
+  const { emptyKm, deliveryKm, vehicleId, isRental, currencyCode, countryCode } = params;
   const factor = getCurrencyFactor(currencyCode);
   const multiplier = EXPEDITION_VEHICLES[vehicleId].payMultiplier;
+  const wageIndex = countryCode ? getCountryWageIndex(countryCode) : 1;
 
-  // Skala 3x dari revisi sebelumnya agar penghasilan Ekspedisi tetap sebanding dengan Kerja.
-  const paymentBnd = (deliveryKm * 0.036 + 0.9) * multiplier;
+  // Bayaran ekspedisi dikali indeks upah negara tempat kegiatan dilakukan. Kurs hanya dikali sekali lewat factor.
+  const paymentBnd = (deliveryKm * 0.036 + 0.9) * multiplier * wageIndex;
   const costBnd = (emptyKm + deliveryKm) * 0.015 + (isRental ? RENTAL_PICKUP_COST_BND : 0);
 
   const payment = roundPayNominal(paymentBnd * factor, currencyCode);
@@ -309,6 +312,7 @@ export function generateExpeditionOrders(params: {
       vehicleId: activeVehicle,
       isRental,
       currencyCode,
+      countryCode,
     });
 
     return {
@@ -533,6 +537,7 @@ export async function resolveExpeditionRoute(params: {
   garageLng: number;
   garageLat: number;
   currencyCode: string;
+  countryCode?: string;
 }): Promise<{
   route: RoutePoint[];
   routePolyline: string;
@@ -544,7 +549,7 @@ export async function resolveExpeditionRoute(params: {
   net: number;
   usedFallback: boolean;
 }> {
-  const { order, garageLng, garageLat, currencyCode } = params;
+  const { order, garageLng, garageLat, currencyCode, countryCode } = params;
   const garageToPickupKm = haversineKm(garageLng, garageLat, order.fromLng, order.fromLat);
 
   const [emptyRes, deliveryRes] = await Promise.all([
@@ -599,6 +604,7 @@ export async function resolveExpeditionRoute(params: {
     vehicleId: order.vehicle,
     isRental: order.isRental,
     currencyCode,
+    countryCode,
   });
 
   return {

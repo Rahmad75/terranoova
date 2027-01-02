@@ -36,6 +36,7 @@ import {
   type PlayerHouse,
 } from '../utils/playerStorage';
 import { formatAreaM2 } from '../utils/polygonArea';
+import { getCountryPriceIndex } from '../data/countryEconomy';
 import { HouseExternalLinks } from './HouseMapLinks';
 import { HouseModelPreview } from './HouseModelPreview';
 
@@ -129,8 +130,12 @@ export function HouseSheet({
   const currentDef = house ? getHouseLevelDef(house.level) : null;
   const nextDef = house && house.level < 10 ? HOUSE_LEVELS[house.level] : null;
   const upgradeDiscountPct = house?.upgradeDiscountPct ?? 0;
+  const housePriceIndex = getCountryPriceIndex(house?.countryCode);
+  const adjustedBaseNextCost = nextDef
+    ? Math.max(1, Math.round(nextDef.costGold * housePriceIndex))
+    : 0;
   const effectiveNextCost = nextDef
-    ? getDiscountedUpgradeCost(nextDef.costGold, upgradeDiscountPct)
+    ? getDiscountedUpgradeCost(nextDef.costGold, upgradeDiscountPct, housePriceIndex)
     : 0;
   const pendingDef =
     isBuilding && house?.pendingLevel ? getHouseLevelDef(house.pendingLevel) : null;
@@ -509,7 +514,7 @@ export function HouseSheet({
                         {effectiveNextCost} Gold
                         {upgradeDiscountPct > 0 && (
                           <span className="ml-1 text-[10px] line-through text-slate-400">
-                            {nextDef.costGold}
+                            {adjustedBaseNextCost}
                           </span>
                         )}
                       </p>
@@ -588,7 +593,7 @@ export function HouseSheet({
                         <span className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap shrink-0">
                           {lvl.costGold === 0
                             ? 'Gratis'
-                            : `${lvl.costGold} Gold · ${lvl.durationLabel}`}
+                            : `${Math.max(1, Math.round(lvl.costGold * housePriceIndex))} Gold · ${lvl.durationLabel}`}
                         </span>
                       </div>
                     );

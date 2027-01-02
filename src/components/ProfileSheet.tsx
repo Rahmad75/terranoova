@@ -557,7 +557,7 @@ export function ProfileSheet({
                 ) : (
                   <div className="space-y-2.5">
                     {SHOP_ITEMS.map((item) => {
-                      const priceLocal = getShopItemPriceLocal(item.id, effectiveCurrency);
+                      const priceLocal = getShopItemPriceLocal(item.id, effectiveCurrency, ktp.countryCode);
                       const canAfford = walletAmount >= priceLocal;
                       const shortage = Math.max(0, priceLocal - walletAmount);
                       const ownedQty = inventory[item.id] ?? 0;

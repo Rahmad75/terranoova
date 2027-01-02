@@ -1,4 +1,5 @@
-import { getCurrencyFactor, roundCurrencyNominal } from './jobs';
+import { getCurrencyFactor, roundPayNominal } from './jobs';
+import { getCountryPriceIndex } from './countryEconomy';
 
 export type ShopItemId = 'minuman_segar' | 'makanan_ringan' | 'makanan_berat';
 
@@ -26,7 +27,7 @@ export const SHOP_ITEMS: ShopItemDefinition[] = [
     name: 'Minuman Segar',
     emoji: '🥤',
     description: 'Segar diminum untuk memulihkan tenaga cepat.',
-    basePriceBnd: 5,
+    basePriceBnd: 0.45,
     energyGain: 20,
     healthGain: 0,
     socialGain: 0,
@@ -37,7 +38,7 @@ export const SHOP_ITEMS: ShopItemDefinition[] = [
     name: 'Makanan Ringan',
     emoji: '🥐',
     description: 'Camilan praktis penambah energi dan kebugaran.',
-    basePriceBnd: 12,
+    basePriceBnd: 1.3,
     energyGain: 35,
     healthGain: 5,
     socialGain: 0,
@@ -48,7 +49,7 @@ export const SHOP_ITEMS: ShopItemDefinition[] = [
     name: 'Makanan Berat',
     emoji: '🍱',
     description: 'Hidangan lengkap untuk tenaga penuh dan suasana hati baik.',
-    basePriceBnd: 25,
+    basePriceBnd: 2.2,
     energyGain: 60,
     healthGain: 10,
     socialGain: 15,
@@ -71,10 +72,15 @@ export function isShopItemId(value: string): value is ShopItemId {
   return value === 'minuman_segar' || value === 'makanan_ringan' || value === 'makanan_berat';
 }
 
-export function getShopItemPriceLocal(itemId: ShopItemId, currencyCode: string): number {
+export function getShopItemPriceLocal(
+  itemId: ShopItemId,
+  currencyCode: string,
+  countryCode?: string,
+): number {
   const def = SHOP_ITEM_BY_ID[itemId];
   const factor = getCurrencyFactor(currencyCode || 'USD');
-  return Math.max(1, roundCurrencyNominal(def.basePriceBnd * factor));
+  const priceIndex = countryCode ? getCountryPriceIndex(countryCode) : 1;
+  return roundPayNominal(def.basePriceBnd * factor * priceIndex, currencyCode || 'USD');
 }
 
 export function sanitizeInventory(raw: unknown): PlayerInventory {

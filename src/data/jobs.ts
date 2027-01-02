@@ -9,6 +9,7 @@ import {
   MOOD_BONUS_THRESHOLD,
 } from './status';
 import { getHouseTier, type PlayerHouse } from '../utils/playerStorage';
+import { getCountryWageIndex } from './countryEconomy';
 
 export type JobId =
   | 'nelayan'
@@ -77,6 +78,7 @@ export interface CalculatedJobOffer {
   fullShiftPay: number;
   dailyMultiplier: number;
   dailyPct: number;
+  wageIndex: number;
   payPerMinute: number;
   careerLevel: number;
   totalShift: number;
@@ -645,9 +647,10 @@ export function calculateJobOffer(params: {
   const stage = getGlobalShiftStage(totalCompletedShifts);
   const durationMin = stage.durationMin;
 
-  // Rumus baru: gaji bulanan profesi / 30 / 10 × bonus pendidikan.
-  // Tahap durasi shift tetap mengikuti getGlobalShiftStage.
-  const rawBasePay = (job.basePayBnd * factor) / 30 / 10;
+  // Rumus baru: (gaji bulanan profesi / 30 / 10) × indeks upah negara × bonus pendidikan.
+  // Tahap durasi shift tetap mengikuti getGlobalShiftStage. Kurs hanya dikali sekali lewat factor.
+  const wageIndex = getCountryWageIndex(countryCode);
+  const rawBasePay = ((job.basePayBnd * factor) / 30 / 10) * wageIndex;
   const basePay = roundPayNominal(rawBasePay, currencyCode);
   const educationPct = getEducationBonusPct(educationLevel);
   const featured = isCountryFeaturedJob(countryCode, job.id);
@@ -676,6 +679,7 @@ export function calculateJobOffer(params: {
     fullShiftPay,
     dailyMultiplier: safeDailyMult,
     dailyPct: Math.round(safeDailyMult * 100),
+    wageIndex,
     payPerMinute,
     careerLevel,
     totalShift,

@@ -7,10 +7,12 @@ import {
   MessageCircle,
   Sparkles,
   Stamp,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
 import { formatPopulation, getContinentById, type Country } from '../data/countries';
+import { getCountryProsperityMeta } from '../data/countryEconomy';
 import {
   formatStampDate,
   STAMP_GOLD_REWARD,
@@ -63,6 +65,7 @@ export function CountryInfoPanel({
   if (!isOpen || !country) return null;
 
   const continent = getContinentById(country.continent);
+  const prosperity = getCountryProsperityMeta(country.code);
   const isVisited = Boolean(visitedDateIso);
   const formattedDate = visitedDateIso ? formatStampDate(visitedDateIso) : null;
 
@@ -246,6 +249,22 @@ export function CountryInfoPanel({
                   {country.language}
                 </p>
               </div>
+            </div>
+            <div className={`col-span-2 flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border ${prosperity.badgeBg} ${prosperity.badgeBorder}`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <TrendingUp className={`w-3.5 h-3.5 shrink-0 ${prosperity.badgeText}`} />
+                <div className="min-w-0 leading-tight">
+                  <p className={`text-[11.5px] font-extrabold truncate ${prosperity.badgeText}`}>
+                    Tingkat kemakmuran: {prosperity.label}
+                  </p>
+                  <p className="text-[10px] font-semibold text-slate-600 truncate">
+                    {prosperity.description}
+                  </p>
+                </div>
+              </div>
+              <span className={`px-2 py-0.5 rounded-lg bg-white/85 border text-[10px] font-black tabular-nums shrink-0 ${prosperity.badgeBorder} ${prosperity.badgeText}`}>
+                T{prosperity.tier}
+              </span>
             </div>
           </div>
 
