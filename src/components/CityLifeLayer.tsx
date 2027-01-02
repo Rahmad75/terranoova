@@ -515,6 +515,7 @@ function findBeforeBuildingLayerId(map: maplibregl.Map): string | undefined {
 
 function findPastelStackInfo(map: maplibregl.Map): {
   active: boolean;
+  topPastelIdx: number;
   bottomPastelId: string | undefined;
   abovePastelBeforeId: string | undefined;
 } {
@@ -523,13 +524,23 @@ function findPastelStackInfo(map: maplibregl.Map): {
   const roofIdx = layers.findIndex((l) => l.id === 'terranoova-osm-nearby-roofs');
   const topPastelIdx = Math.max(wallIdx, roofIdx);
   if (topPastelIdx === -1) {
-    return { active: false, bottomPastelId: undefined, abovePastelBeforeId: undefined };
+    return {
+      active: false,
+      topPastelIdx: -1,
+      bottomPastelId: undefined,
+      abovePastelBeforeId: undefined,
+    };
   }
 
   const topPastelId = layers[topPastelIdx].id;
   try {
     if (map.getLayoutProperty(topPastelId, 'visibility') === 'none') {
-      return { active: false, bottomPastelId: undefined, abovePastelBeforeId: undefined };
+      return {
+        active: false,
+        topPastelIdx: -1,
+        bottomPastelId: undefined,
+        abovePastelBeforeId: undefined,
+      };
     }
   } catch {
     // assume visible during style transitions
@@ -547,7 +558,7 @@ function findPastelStackInfo(map: maplibregl.Map): {
     break;
   }
 
-  return { active: true, bottomPastelId, abovePastelBeforeId };
+  return { active: true, topPastelIdx, bottomPastelId, abovePastelBeforeId };
 }
 
 export function CityLifeLayer({
@@ -900,23 +911,44 @@ export function CityLifeLayer({
         }
       }
 
-      // Enforce clean painter's order: markings & vehicles below buildings;
-      // when pastel OSM 3D layer is active, keep trees & NPCs strictly ABOVE the pastel layer.
+      // Enforce clean painter's order ONLY when a layer is actually out of order.
+      // Calling map.moveLayer unconditionally every frame sets MapLibre's _layerOrderChanged
+      // flag and resets symbol PauseablePlacement every frame, hiding trees & NPCs!
       try {
+        const curLayers = map.getStyle().layers ?? [];
+        const indexOfLayer = (id: string) => curLayers.findIndex((l) => l.id === id);
+
         const groundBeforeId = pastelInfo.active ? pastelInfo.bottomPastelId : beforeBuildingId;
         if (groundBeforeId) {
-          if (map.getLayer(MARKING_LAYER_ID)) map.moveLayer(MARKING_LAYER_ID, groundBeforeId);
-          if (map.getLayer(VEHICLE_LAYER_ID)) map.moveLayer(VEHICLE_LAYER_ID, groundBeforeId);
+          const groundBeforeIdx = indexOfLayer(groundBeforeId);
+          if (groundBeforeIdx !== -1) {
+            const markingIdx = indexOfLayer(MARKING_LAYER_ID);
+            if (markingIdx !== -1 && markingIdx > groundBeforeIdx) {
+              map.moveLayer(MARKING_LAYER_ID, groundBeforeId);
+            }
+            const vehicleIdx = indexOfLayer(VEHICLE_LAYER_ID);
+            if (vehicleIdx !== -1 && vehicleIdx > groundBeforeIdx) {
+              map.moveLayer(VEHICLE_LAYER_ID, groundBeforeId);
+            }
+          }
         }
+
         if (pastelInfo.active) {
-          if (map.getLayer(TREE_LAYER_ID)) {
+          const refreshed = map.getStyle().layers ?? [];
+          const wallIdx = refreshed.findIndex((l) => l.id === 'terranoova-osm-nearby-walls');
+          const roofIdx = refreshed.findIndex((l) => l.id === 'terranoova-osm-nearby-roofs');
+          const topPastelIdx = Math.max(wallIdx, roofIdx);
+
+          const treeIdx = refreshed.findIndex((l) => l.id === TREE_LAYER_ID);
+          if (treeIdx !== -1 && treeIdx < topPastelIdx) {
             if (pastelInfo.abovePastelBeforeId) {
               map.moveLayer(TREE_LAYER_ID, pastelInfo.abovePastelBeforeId);
             } else {
               map.moveLayer(TREE_LAYER_ID);
             }
           }
-          if (map.getLayer(NPC_LAYER_ID)) {
+          const npcIdx = refreshed.findIndex((l) => l.id === NPC_LAYER_ID);
+          if (npcIdx !== -1 && npcIdx < topPastelIdx) {
             if (pastelInfo.abovePastelBeforeId) {
               map.moveLayer(NPC_LAYER_ID, pastelInfo.abovePastelBeforeId);
             } else {
@@ -924,8 +956,18 @@ export function CityLifeLayer({
             }
           }
         } else if (beforeBuildingId) {
-          if (map.getLayer(TREE_LAYER_ID)) map.moveLayer(TREE_LAYER_ID, beforeBuildingId);
-          if (map.getLayer(NPC_LAYER_ID)) map.moveLayer(NPC_LAYER_ID, beforeBuildingId);
+          const refreshed = map.getStyle().layers ?? [];
+          const bIdx = refreshed.findIndex((l) => l.id === beforeBuildingId);
+          if (bIdx !== -1) {
+            const treeIdx = refreshed.findIndex((l) => l.id === TREE_LAYER_ID);
+            if (treeIdx !== -1 && treeIdx > bIdx) {
+              map.moveLayer(TREE_LAYER_ID, beforeBuildingId);
+            }
+            const npcIdx = refreshed.findIndex((l) => l.id === NPC_LAYER_ID);
+            if (npcIdx !== -1 && npcIdx > bIdx) {
+              map.moveLayer(NPC_LAYER_ID, beforeBuildingId);
+            }
+          }
         }
       } catch {
         // ignore if style mid-reload

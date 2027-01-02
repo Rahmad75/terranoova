@@ -325,6 +325,11 @@ function getShortEndpointHost(endpoint: string): string {
   }
 }
 
+export function isOsmNearbyCached(lat: number, lng: number): boolean {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  return sessionCache.has(getCacheKey(lat, lng));
+}
+
 /**
  * Fetches OSM `way["building"]` within 300m of the player's house coordinates (lat,lon order)
  * and caches the result in memory for the entire session.

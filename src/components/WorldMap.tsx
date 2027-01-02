@@ -18,6 +18,7 @@ import { buildPlayerHouseScene, type PlayerHouseScene } from '../utils/houseGeom
 import {
   buildMergedOsmBuildingGeoJson,
   fetchOsmNearbyBuildings,
+  isOsmNearbyCached,
   OSM_NEARBY_RADIUS_M,
   type OsmBuildingFeatureCollection,
   type OsmNearbyBuilding,
@@ -869,6 +870,7 @@ export function WorldMap({
   const hillshadeDisabledForPerfRef = useRef(false);
   const lastTerrainExagRef = useRef<number | null>(null);
   const [nearbyOsmBuildings, setNearbyOsmBuildings] = useState<OsmNearbyBuilding[] | null>(null);
+  const [nearbyOsmLoading, setNearbyOsmLoading] = useState(false);
   const savedBaseBuildingVisibilityRef = useRef<Map<string, 'visible' | 'none'>>(new Map());
   const lastLoggedNearbyCountRef = useRef<string | null>(null);
   const lastPushedNearbyWallsRef = useRef<OsmBuildingFeatureCollection | null>(null);
@@ -2103,11 +2105,14 @@ export function WorldMap({
   const nearbyHouseLat = house?.lat ?? null;
   const nearbyHouseLng = house?.lng ?? null;
   useEffect(() => {
-    if (!terrainEnabled) return;
-    if (nearbyHouseLat === null || nearbyHouseLng === null) {
+    if (!terrainEnabled || nearbyHouseLat === null || nearbyHouseLng === null) {
+      setNearbyOsmLoading(false);
       return;
     }
     let cancelled = false;
+    if (!isOsmNearbyCached(nearbyHouseLat, nearbyHouseLng)) {
+      setNearbyOsmLoading(true);
+    }
     void fetchOsmNearbyBuildings(nearbyHouseLat, nearbyHouseLng).then((result) => {
       if (cancelled) return;
       if (result.ok) {
@@ -2115,9 +2120,11 @@ export function WorldMap({
       } else {
         setNearbyOsmBuildings(null);
       }
+      setNearbyOsmLoading(false);
     });
     return () => {
       cancelled = true;
+      setNearbyOsmLoading(false);
     };
   }, [terrainEnabled, nearbyHouseLat, nearbyHouseLng]);
 
@@ -2253,17 +2260,30 @@ export function WorldMap({
         }
 
         if (map.getLayer(OSM_NEARBY_WALLS_LAYER_ID)) {
-          map.setLayoutProperty(OSM_NEARBY_WALLS_LAYER_ID, 'visibility', visibility);
+          const curVis = map.getLayoutProperty(OSM_NEARBY_WALLS_LAYER_ID, 'visibility');
+          if (curVis !== visibility) {
+            map.setLayoutProperty(OSM_NEARBY_WALLS_LAYER_ID, 'visibility', visibility);
+          }
         }
         if (map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID)) {
-          map.setLayoutProperty(OSM_NEARBY_ROOFS_LAYER_ID, 'visibility', visibility);
+          const curVis = map.getLayoutProperty(OSM_NEARBY_ROOFS_LAYER_ID, 'visibility');
+          if (curVis !== visibility) {
+            map.setLayoutProperty(OSM_NEARBY_ROOFS_LAYER_ID, 'visibility', visibility);
+          }
         }
         if (isVisible && lowerLifeId) {
-          if (map.getLayer(OSM_NEARBY_WALLS_LAYER_ID)) {
-            map.moveLayer(OSM_NEARBY_WALLS_LAYER_ID, lowerLifeId);
-          }
-          if (map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID)) {
-            map.moveLayer(OSM_NEARBY_ROOFS_LAYER_ID, lowerLifeId);
+          const curLayers = map.getStyle().layers ?? [];
+          const wallIdx = curLayers.findIndex((l) => l.id === OSM_NEARBY_WALLS_LAYER_ID);
+          const roofIdx = curLayers.findIndex((l) => l.id === OSM_NEARBY_ROOFS_LAYER_ID);
+          const lifeIdx = curLayers.findIndex((l) => l.id === lowerLifeId);
+          const needsMove =
+            lifeIdx !== -1 &&
+            ((wallIdx !== -1 && wallIdx > lifeIdx) ||
+              (roofIdx !== -1 && roofIdx > lifeIdx) ||
+              (wallIdx !== -1 && roofIdx !== -1 && wallIdx > roofIdx));
+          if (needsMove) {
+            if (wallIdx !== -1) map.moveLayer(OSM_NEARBY_WALLS_LAYER_ID, lowerLifeId);
+            if (roofIdx !== -1) map.moveLayer(OSM_NEARBY_ROOFS_LAYER_ID, lowerLifeId);
           }
         }
 
@@ -2560,6 +2580,18 @@ export function WorldMap({
           </button>
         )}
       </div>
+
+      {/* Compact loading indicator while Overpass pastel buildings are loading */}
+      {terrainEnabled && nearbyOsmLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-3 bottom-[calc(88px+env(safe-area-inset-bottom,0px))] z-20 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/92 backdrop-blur-md border border-white/80 shadow-[0_6px_20px_rgba(15,23,42,0.12)] text-[11px] font-semibold text-slate-700 pointer-events-none"
+        >
+          <div className="w-3.5 h-3.5 rounded-full border-2 border-teal-200 border-t-teal-600 animate-spin shrink-0" />
+          <span>Memuat bangunan…</span>
+        </div>
+      )}
 
       {/* Subtle loading veil while initial map style loads */}
       {isLoading && (
