@@ -51,6 +51,7 @@ import {
 import {
   formatActivityLockReason,
   getActiveActivity,
+  getStudyPhase,
   type ActiveActivityInfo,
 } from './data/activeActivity';
 import {
@@ -293,14 +294,61 @@ export default function App() {
     return { ...resolved, cityName: capital };
   }, [house, fallbackPlayerHouse, ktp?.countryCode]);
 
+  const [isStudyQuizActive, setIsStudyQuizActive] = useState(false);
+  const [studyClockTick, setStudyClockTick] = useState(0);
+
+  const studyPhaseInfo = useMemo(
+    () =>
+      getStudyPhase(education, {
+        isQuizActive: isStudyQuizActive,
+        nowMs: Date.now(),
+      }),
+    [education, isStudyQuizActive, studyClockTick],
+  );
+
+  // Schedule a single wake-up when quiz cooldown or study completion finishes
+  useEffect(() => {
+    if (!education.studyingLevel) return;
+    const waitMs =
+      studyPhaseInfo.phase === 'cooldown' && studyPhaseInfo.cooldownRemainingMs > 0
+        ? studyPhaseInfo.cooldownRemainingMs
+        : studyPhaseInfo.estimatedRemainingMs > 0 &&
+            studyPhaseInfo.phase !== 'ready_to_graduate'
+          ? Math.min(studyPhaseInfo.estimatedRemainingMs, 24 * 60 * 60 * 1000)
+          : 0;
+    if (waitMs <= 0) return;
+    const timer = window.setTimeout(() => {
+      setStudyClockTick((n) => n + 1);
+    }, Math.min(waitMs + 250, 2147483000));
+    return () => window.clearTimeout(timer);
+  }, [
+    education.studyingLevel,
+    education.lastLessonAt,
+    education.studyStartedAt,
+    studyPhaseInfo.phase,
+    studyPhaseInfo.cooldownRemainingMs,
+    studyPhaseInfo.estimatedRemainingMs,
+  ]);
+
+  const studyCooldown = useMemo(
+    () =>
+      studyPhaseInfo.phase === 'cooldown' &&
+      studyPhaseInfo.level &&
+      studyPhaseInfo.cooldownEndsAt
+        ? { level: studyPhaseInfo.level, cooldownEndsAt: studyPhaseInfo.cooldownEndsAt }
+        : null,
+    [studyPhaseInfo.phase, studyPhaseInfo.level, studyPhaseInfo.cooldownEndsAt],
+  );
+
   const activeActivity = useMemo<ActiveActivityInfo | null>(
     () =>
       getActiveActivity({
         activeShift,
         education,
         activeExpedition,
+        isQuizActive: isStudyQuizActive,
       }),
-    [activeShift, education, activeExpedition],
+    [activeShift, education, activeExpedition, isStudyQuizActive, studyClockTick],
   );
   const workBlockingActivity =
     activeActivity && activeActivity.kind !== 'work' ? activeActivity : null;
@@ -1755,10 +1803,12 @@ export default function App() {
         expectedPay: offer.finalPay,
       };
       try {
-        const res = await startJobShiftInCloud(authUser.uid, newShift);
+        const res = await startJobShiftInCloud(authUser.uid, newShift, {
+          isQuizActive: isStudyQuizActive,
+        });
         if (!res.ok) {
           if (res.reason === 'other_activity_active' && res.activity) {
-            setNotice(formatActivityLockReason(res.activity));
+            setNotice(formatActivityLockReason(res.activity, 'work'));
           } else if (res.reason === 'shift_active') {
             setActiveShift(res.existingShift);
             setNotice('Kamu masih memiliki shift aktif.');
@@ -1783,7 +1833,7 @@ export default function App() {
         setNotice(`Gagal memulai shift: ${message}`);
       }
     },
-    [authUser, ktp, activeShift],
+    [authUser, ktp, activeShift, isStudyQuizActive],
   );
 
   const handleClaimShift = useCallback(
@@ -1902,11 +1952,12 @@ export default function App() {
           username: ktp.username,
           countryCode: ktp.countryCode,
           knownHouse: playerHouse,
+          isQuizActive: isStudyQuizActive,
         });
         if (!res.ok) {
           if (res.status) setPlayerStatus(res.status);
           if (res.reason === 'other_activity_active' && res.activity) {
-            setNotice(formatActivityLockReason(res.activity));
+            setNotice(formatActivityLockReason(res.activity, 'rest'));
           } else if (res.reason === 'house_required') {
             setNotice('Butuh rumah dulu untuk istirahat di rumah.');
           } else if (res.reason === 'cooldown') {
@@ -1940,7 +1991,7 @@ export default function App() {
         );
       }
     },
-    [authUser, ktp, playerHouse, completeTutorialStep],
+    [authUser, ktp, playerHouse, completeTutorialStep, isStudyQuizActive],
   );
 
   const handleBuyShopItem = useCallback(
@@ -2192,10 +2243,11 @@ export default function App() {
           username: ktp.username,
           countryCode: ktp.countryCode,
           knownHouse: playerHouse,
+          isQuizActive: isStudyQuizActive,
         });
         if (!res.ok) {
           if (res.reason === 'other_activity_active' && res.activity) {
-            return { ok: false, error: formatActivityLockReason(res.activity) };
+            return { ok: false, error: formatActivityLockReason(res.activity, 'expedition') };
           }
           if (res.reason === 'trip_active' && res.existingTrip) {
             setActiveExpedition(res.existingTrip);
@@ -2233,7 +2285,7 @@ export default function App() {
         return { ok: false, error: message };
       }
     },
-    [authUser, ktp, playerHouse, activeExpedition, walletCurrency],
+    [authUser, ktp, playerHouse, activeExpedition, walletCurrency, isStudyQuizActive],
   );
 
   const handleCompleteExpedition = useCallback(async () => {
@@ -2803,6 +2855,7 @@ export default function App() {
         walletAmount={walletAmount}
         activeShift={activeShift}
         blockingActivity={workBlockingActivity}
+        studyCooldown={studyCooldown}
         jobSkills={jobSkills}
         playerStatus={jobPlayerStatus}
         hasActiveExpedition={Boolean(activeExpedition)}
@@ -2829,6 +2882,7 @@ export default function App() {
         totalOrders={expeditionTotalOrders}
         activeTrip={activeExpedition}
         blockingActivity={expeditionBlockingActivity}
+        studyCooldown={studyCooldown}
         isFollowingTruck={isFollowingTruck}
         onClose={() => setIsExpeditionOpen(false)}
         onRequestKtp={() => {
@@ -2874,6 +2928,7 @@ export default function App() {
         onSubmitLesson={handleSubmitLesson}
         onClaimDiploma={handleClaimDiploma}
         onCancelStudy={handleCancelStudy}
+        onQuizActiveChange={setIsStudyQuizActive}
         onRequestKtp={() => {
           setIsBelajarOpen(false);
           setIsOnboardingOpen(true);

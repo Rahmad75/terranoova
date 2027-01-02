@@ -1730,6 +1730,7 @@ export type StartShiftResult =
 export async function startJobShiftInCloud(
   uid: string,
   shift: ActiveShift,
+  options?: { isQuizActive?: boolean },
 ): Promise<StartShiftResult> {
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
@@ -1753,6 +1754,7 @@ export async function startJobShiftInCloud(
       const otherActivity = getActiveActivity({
         education: sanitizeEducationState(data),
         activeExpedition: sanitizeActiveExpedition(data.expedition),
+        isQuizActive: options?.isQuizActive,
       });
       if (otherActivity) {
         return { ok: false, reason: 'other_activity_active', activity: otherActivity } as const;
@@ -2262,7 +2264,7 @@ export type PerformStatusActionResult =
 export async function performStatusActionInCloud(
   uid: string,
   actionId: StatusActionId,
-  options?: PlayerHouseLookupOptions,
+  options?: PlayerHouseLookupOptions & { isQuizActive?: boolean },
 ): Promise<PerformStatusActionResult> {
   const path = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
@@ -2288,6 +2290,7 @@ export async function performStatusActionInCloud(
           activeShift: sanitizeActiveShift(data.activeShift),
           education: sanitizeEducationState(data),
           activeExpedition: sanitizeActiveExpedition(data.expedition),
+          isQuizActive: options?.isQuizActive,
         });
         if (running) {
           const nowMs = Date.now();
@@ -2433,7 +2436,7 @@ export type StartExpeditionResult =
       activity?: ActiveActivityInfo;
     };
 
-export type StartExpeditionOptions = PlayerHouseLookupOptions;
+export type StartExpeditionOptions = PlayerHouseLookupOptions & { isQuizActive?: boolean };
 
 export async function startExpeditionInCloud(
   uid: string,
@@ -2488,6 +2491,7 @@ export async function startExpeditionInCloud(
       const otherActivity = getActiveActivity({
         activeShift: sanitizeActiveShift(data.activeShift),
         education: sanitizeEducationState(data),
+        isQuizActive: options?.isQuizActive,
       });
       if (otherActivity) {
         return { ok: false, reason: 'other_activity_active', activity: otherActivity } as const;

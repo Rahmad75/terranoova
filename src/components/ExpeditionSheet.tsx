@@ -34,9 +34,10 @@ import {
   type ExpeditionVehicleId,
 } from '../data/expedition';
 import {
-  formatActivityLockReason,
+  getLiveLockReason,
   type ActiveActivityInfo,
 } from '../data/activeActivity';
+import { formatLessonCooldown, type StudyingLevel } from '../data/education';
 import { formatWalletAmount } from '../data/jobs';
 import type { PlayerHouse, PlayerKtp } from '../utils/playerStorage';
 
@@ -51,6 +52,7 @@ interface ExpeditionSheetProps {
   totalOrders: number;
   activeTrip: ActiveExpedition | null;
   blockingActivity?: ActiveActivityInfo | null;
+  studyCooldown?: { level: StudyingLevel; cooldownEndsAt: number } | null;
   isFollowingTruck: boolean;
   onClose: () => void;
   onRequestKtp: () => void;
@@ -103,6 +105,7 @@ export function ExpeditionSheet({
   totalOrders,
   activeTrip,
   blockingActivity = null,
+  studyCooldown = null,
   isFollowingTruck,
   onClose,
   onRequestKtp,
@@ -578,20 +581,25 @@ export function ExpeditionSheet({
                 </span>
               </div>
 
-              {blockingActivity && (
+              {blockingActivity ? (
                 <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
                   <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <p className="text-[11.5px] font-bold leading-snug">
-                    Order tidak bisa diambil dulu.{' '}
-                    {formatActivityLockReason({
-                      ...blockingActivity,
-                      remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
-                      isFinished:
-                        blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
-                    })}
+                    {blockingActivity.kind === 'study' &&
+                    (blockingActivity.studyPhase === 'quiz_ready' ||
+                      blockingActivity.studyPhase === 'quiz_active')
+                      ? getLiveLockReason(blockingActivity, nowMs, 'expedition')
+                      : `Order tidak bisa diambil dulu. ${getLiveLockReason(blockingActivity, nowMs, 'expedition')}`}
                   </p>
                 </div>
-              )}
+              ) : studyCooldown && studyCooldown.cooldownEndsAt > nowMs ? (
+                <div className="rounded-2xl bg-sky-50 border border-sky-200 px-3 py-2 flex items-start gap-2 text-sky-900">
+                  <Clock className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                  <p className="text-[11px] font-semibold leading-snug tabular-nums">
+                    Sedang jeda kuis {studyCooldown.level} ({formatLessonCooldown(studyCooldown.cooldownEndsAt - nowMs)}) — tidak terkunci, kamu bebas mengambil order Ekspedisi.
+                  </p>
+                </div>
+              ) : null}
 
               {orders.map((order, orderIdx) => {
                 const alreadyTaken = takenOrderIds.includes(order.orderId);

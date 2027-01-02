@@ -17,10 +17,10 @@ import {
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
 import {
-  formatActivityLockReason,
+  getLiveLockReason,
   type ActiveActivityInfo,
 } from '../data/activeActivity';
-import { getEducationBonusPct, type EducationLevel } from '../data/education';
+import { formatLessonCooldown, getEducationBonusPct, type EducationLevel, type StudyingLevel } from '../data/education';
 import {
   formatShiftCountdown,
   formatWalletAmount,
@@ -55,6 +55,7 @@ interface JobsSheetProps {
   onOpenExpedition?: () => void;
   hasActiveExpedition?: boolean;
   blockingActivity?: ActiveActivityInfo | null;
+  studyCooldown?: { level: StudyingLevel; cooldownEndsAt: number } | null;
 }
 
 export function JobsSheet({
@@ -75,6 +76,7 @@ export function JobsSheet({
   onOpenExpedition,
   hasActiveExpedition = false,
   blockingActivity = null,
+  studyCooldown = null,
 }: JobsSheetProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [startingJobId, setStartingJobId] = useState<JobId | null>(null);
@@ -97,13 +99,21 @@ export function JobsSheet({
       setConfirmCancel(false);
       return;
     }
-    if (!activeShift && !blockingActivity) return;
+    if (!activeShift && !blockingActivity && !studyCooldown) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isOpen, activeShift?.shiftId, activeShift?.endsAt, blockingActivity?.kind, blockingActivity?.endsAt]);
+  }, [
+    isOpen,
+    activeShift?.shiftId,
+    activeShift?.endsAt,
+    blockingActivity?.kind,
+    blockingActivity?.endsAt,
+    blockingActivity?.studyPhase,
+    studyCooldown?.cooldownEndsAt,
+  ]);
 
   const citizenCountry = useMemo(() => {
     if (!ktp) return null;
@@ -171,12 +181,10 @@ export function JobsSheet({
 
   const liveBlockingReason =
     blockingActivity && !activeShift
-      ? formatActivityLockReason({
-          ...blockingActivity,
-          remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
-          isFinished: blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
-        })
+      ? getLiveLockReason(blockingActivity, nowMs, 'work')
       : null;
+  const studyCooldownRemainingMs =
+    studyCooldown ? Math.max(0, studyCooldown.cooldownEndsAt - nowMs) : 0;
 
   const handleClaim = async () => {
     if (!activeShift || !shiftFinished || claimingRef.current || isClaiming) return;
@@ -320,14 +328,25 @@ export function JobsSheet({
                   <ChevronRight className="w-4.5 h-4.5 text-orange-600 shrink-0" />
                 </button>
               )}
-              {liveBlockingReason && (
+              {liveBlockingReason ? (
                 <div className="mt-2.5 rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
                   <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <p className="text-[11.5px] font-bold leading-snug">
-                    Shift Kerja terkunci. {liveBlockingReason}
+                    {blockingActivity?.kind === 'study' &&
+                    (blockingActivity.studyPhase === 'quiz_ready' ||
+                      blockingActivity.studyPhase === 'quiz_active')
+                      ? liveBlockingReason
+                      : `Shift Kerja terkunci. ${liveBlockingReason}`}
                   </p>
                 </div>
-              )}
+              ) : studyCooldown && studyCooldownRemainingMs > 0 && !activeShift ? (
+                <div className="mt-2.5 rounded-2xl bg-sky-50 border border-sky-200 px-3 py-2 flex items-start gap-2 text-sky-900">
+                  <Clock className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+                  <p className="text-[11px] font-semibold leading-snug tabular-nums">
+                    Sedang jeda kuis {studyCooldown.level} ({formatLessonCooldown(studyCooldownRemainingMs)}) — tidak terkunci, kamu bebas memulai shift Kerja.
+                  </p>
+                </div>
+              ) : null}
             </div>
 
             {/* Active Shift Card */}

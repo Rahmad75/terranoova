@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
 import {
-  formatActivityLockReason,
+  getLiveLockReason,
   type ActiveActivityInfo,
 } from '../data/activeActivity';
 import {
@@ -50,6 +50,7 @@ interface BelajarSheetProps {
   onSubmitLesson: (level: StudyingLevel, pointsEarned: number) => Promise<boolean>;
   onClaimDiploma: (level: StudyingLevel) => Promise<void>;
   onCancelStudy?: () => Promise<void>;
+  onQuizActiveChange?: (active: boolean) => void;
   onRequestKtp: () => void;
   blockingActivity?: ActiveActivityInfo | null;
 }
@@ -65,6 +66,7 @@ export function BelajarSheet({
   onSubmitLesson,
   onClaimDiploma,
   onCancelStudy,
+  onQuizActiveChange,
   onRequestKtp,
   blockingActivity = null,
 }: BelajarSheetProps) {
@@ -101,6 +103,14 @@ export function BelajarSheet({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  useEffect(() => {
+    const active = Boolean(isOpen && quizLevel && !quizFinished);
+    onQuizActiveChange?.(active);
+    return () => {
+      if (active) onQuizActiveChange?.(false);
+    };
+  }, [isOpen, quizLevel, quizFinished, onQuizActiveChange]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -173,7 +183,12 @@ export function BelajarSheet({
   };
 
   const handleStartQuiz = (level: StudyingLevel) => {
-    if (!studyProgress || studyProgress.cooldownRemainingMs > 0 || studyProgress.canGraduate) {
+    if (
+      !studyProgress ||
+      studyProgress.cooldownRemainingMs > 0 ||
+      studyProgress.canGraduate ||
+      blockingActivity
+    ) {
       return;
     }
     setQuizLevel(level);
@@ -329,6 +344,13 @@ export function BelajarSheet({
                   </span>
                 </div>
 
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 flex items-center gap-1.5 text-amber-900">
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <p className="text-[11px] font-bold leading-snug">
+                    Kuis berjalan — kegiatan lain terkunci sampai kuis selesai.
+                  </p>
+                </div>
+
                 <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-sky-500 to-teal-500 transition-all duration-300"
@@ -455,13 +477,7 @@ export function BelajarSheet({
                 <div className="mt-2 rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2.5 flex items-start gap-2 text-amber-900">
                   <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <p className="text-[11.5px] font-bold leading-snug">
-                    Belajar terkunci.{' '}
-                    {formatActivityLockReason({
-                      ...blockingActivity,
-                      remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
-                      isFinished:
-                        blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
-                    })}
+                    Belajar terkunci. {getLiveLockReason(blockingActivity, nowMs, 'study')}
                   </p>
                 </div>
               )}
@@ -489,12 +505,7 @@ export function BelajarSheet({
                 const isBlockedByOther = Boolean(blockingActivity) && !education.studyingLevel;
                 const liveBlockReason =
                   isBlockedByOther && blockingActivity
-                    ? formatActivityLockReason({
-                        ...blockingActivity,
-                        remainingMs: Math.max(0, blockingActivity.endsAt - nowMs),
-                        isFinished:
-                          blockingActivity.isFinished || nowMs >= blockingActivity.endsAt,
-                      })
+                    ? getLiveLockReason(blockingActivity, nowMs, 'study')
                     : null;
                 const canClickEnroll =
                   isNextEligible &&
@@ -657,28 +668,52 @@ export function BelajarSheet({
                             )}
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            disabled={studyProgress.cooldownRemainingMs > 0}
-                            onClick={() => handleStartQuiz(lvl.id as StudyingLevel)}
-                            className={`w-full h-10 rounded-xl text-[12.5px] font-extrabold inline-flex items-center justify-center gap-2 transition-all ${
-                              studyProgress.cooldownRemainingMs > 0
-                                ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed'
-                                : 'bg-sky-600 hover:bg-sky-700 text-white shadow-sm cursor-pointer'
-                            }`}
-                          >
+                          <div className="space-y-1.5">
                             {studyProgress.cooldownRemainingMs > 0 ? (
-                              <>
-                                <Clock className="w-3.5 h-3.5" />
-                                Jeda kuis {formatLessonCooldown(studyProgress.cooldownRemainingMs)}
-                              </>
+                              <p className="text-[10.5px] font-semibold text-sky-700 bg-sky-50 border border-sky-200/80 rounded-lg px-2.5 py-1.5">
+                                Jeda kuis — kamu bebas bekerja, mengambil order Ekspedisi, atau istirahat. Progres waktu tetap berjalan.
+                              </p>
+                            ) : blockingActivity ? (
+                              <p className="text-[10.5px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                                Kuis {lvl.label} siap dan menunggu (tidak hangus). Selesaikan kegiatan aktif dulu: {getLiveLockReason(blockingActivity, nowMs, 'study')}
+                              </p>
                             ) : (
-                              <>
-                                <BookOpen className="w-3.5 h-3.5" />
-                                Ikut Pelajaran (+{lvl.lessonPointsPerCorrect} poin/benar)
-                              </>
+                              <p className="text-[10.5px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                                Kuis {lvl.label} siap — kerjakan dulu sebelum memulai Kerja, Ekspedisi, atau Istirahat.
+                              </p>
                             )}
-                          </button>
+
+                            <button
+                              type="button"
+                              disabled={
+                                studyProgress.cooldownRemainingMs > 0 ||
+                                Boolean(blockingActivity)
+                              }
+                              onClick={() => handleStartQuiz(lvl.id as StudyingLevel)}
+                              className={`w-full h-10 rounded-xl text-[12.5px] font-extrabold inline-flex items-center justify-center gap-2 transition-all ${
+                                studyProgress.cooldownRemainingMs > 0 || Boolean(blockingActivity)
+                                  ? 'bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed'
+                                  : 'bg-sky-600 hover:bg-sky-700 text-white shadow-sm cursor-pointer'
+                              }`}
+                            >
+                              {studyProgress.cooldownRemainingMs > 0 ? (
+                                <>
+                                  <Clock className="w-3.5 h-3.5" />
+                                  Jeda kuis {formatLessonCooldown(studyProgress.cooldownRemainingMs)}
+                                </>
+                              ) : blockingActivity ? (
+                                <>
+                                  <Clock className="w-3.5 h-3.5" />
+                                  Menunggu kegiatan selesai
+                                </>
+                              ) : (
+                                <>
+                                  <BookOpen className="w-3.5 h-3.5" />
+                                  Ikut Pelajaran (+{lvl.lessonPointsPerCorrect} poin/benar)
+                                </>
+                              )}
+                            </button>
+                          </div>
                         )}
 
                         {onCancelStudy && !studyProgress.canGraduate && (

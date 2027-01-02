@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { ALL_COUNTRIES, type Country } from '../data/countries';
 import {
-  formatActivityLockReason,
+  getLiveLockReason,
   type ActiveActivityInfo,
 } from '../data/activeActivity';
 import { formatWalletAmount, JOB_BY_ID, type ActiveShift } from '../data/jobs';
@@ -881,13 +881,11 @@ export function ProfileSheet({
                   <div className="mt-2 rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2 flex items-start gap-2 text-amber-900">
                     <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
                     <p className="text-[11px] font-bold leading-snug">
-                      Istirahat di Rumah terkunci.{' '}
-                      {formatActivityLockReason({
-                        ...activeActivity,
-                        remainingMs: Math.max(0, activeActivity.endsAt - nowMs),
-                        isFinished:
-                          activeActivity.isFinished || nowMs >= activeActivity.endsAt,
-                      })}
+                      {activeActivity.kind === 'study' &&
+                      (activeActivity.studyPhase === 'quiz_ready' ||
+                        activeActivity.studyPhase === 'quiz_active')
+                        ? getLiveLockReason(activeActivity, nowMs, 'rest')
+                        : `Istirahat di Rumah terkunci. ${getLiveLockReason(activeActivity, nowMs, 'rest')}`}
                     </p>
                   </div>
                 )}
