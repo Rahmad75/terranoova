@@ -9,12 +9,14 @@ export const MAX_OSM_NEARBY_BUILDINGS = 400;
 export const OSM_ROOF_CAP_HEIGHT_M = 0.45;
 
 const OVERPASS_ENDPOINTS = [
+  'https://overpass.openstreetmap.fr/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.nchc.org.tw/api/interpreter',
 ] as const;
 
-const FETCH_TIMEOUT_MS = 12000;
-const RETRY_BACKOFF_MS = 60000;
+const FETCH_TIMEOUT_MS = 10000;
+const RETRY_BACKOFF_MS = 30000;
 
 export const PASTEL_BUILDING_PALETTES = [
   { wall: '#fde68a', roof: '#d4b54a' }, // kuning lembut
@@ -69,10 +71,14 @@ export interface MergedOsmBuildingGeoJson {
   buildingCount: number;
 }
 
+export type OsmNearbyFetchResult =
+  | { ok: true; buildings: OsmNearbyBuilding[]; endpoint: string }
+  | { ok: false; error: string };
+
 // In-memory session cache (fetched once per house location, never re-fetched on panel toggles)
-const sessionCache = new Map<string, OsmNearbyBuilding[]>();
-const inFlightRequests = new Map<string, Promise<OsmNearbyBuilding[] | null>>();
-const failedBackoffUntil = new Map<string, number>();
+const sessionCache = new Map<string, { buildings: OsmNearbyBuilding[]; endpoint: string }>();
+const inFlightRequests = new Map<string, Promise<OsmNearbyFetchResult>>();
+const failedBackoff = new Map<string, { until: number; error: string }>();
 
 function getCacheKey(lat: number, lng: number): string {
   return `${lat.toFixed(4)},${lng.toFixed(4)}`;
@@ -311,43 +317,72 @@ async function fetchFromEndpoint(endpoint: string, query: string): Promise<Overp
   }
 }
 
+function getShortEndpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).hostname;
+  } catch {
+    return endpoint;
+  }
+}
+
 /**
- * Fetches OSM `way["building"]` within 300m of the player's house coordinates
+ * Fetches OSM `way["building"]` within 300m of the player's house coordinates (lat,lon order)
  * and caches the result in memory for the entire session.
- * Returns `null` on failure so 3D mode continues gracefully with zero errors.
+ * Returns structured `{ ok, buildings, endpoint }` or `{ ok: false, error }` so callers can
+ * fall back gracefully while surfacing exact failure details when debugging.
  */
 export async function fetchOsmNearbyBuildings(
   lat: number,
   lng: number,
-): Promise<OsmNearbyBuilding[] | null> {
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+): Promise<OsmNearbyFetchResult> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { ok: false, error: 'Koordinat rumah tidak valid' };
+  }
 
   const key = getCacheKey(lat, lng);
   const cached = sessionCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    return { ok: true, buildings: cached.buildings, endpoint: cached.endpoint };
+  }
 
-  const backoffUntil = failedBackoffUntil.get(key) ?? 0;
-  if (Date.now() < backoffUntil) return null;
+  const backoff = failedBackoff.get(key);
+  if (backoff && Date.now() < backoff.until) {
+    return { ok: false, error: backoff.error };
+  }
 
   const pending = inFlightRequests.get(key);
   if (pending) return pending;
 
-  const query = `[out:json][timeout:15];way["building"](around:${OSM_NEARBY_RADIUS_M},${lat.toFixed(6)},${lng.toFixed(6)});out geom;`;
+  // Strictly Overpass (around:radius,lat,lon) order
+  const query = `[out:json][timeout:10];way["building"](around:${OSM_NEARBY_RADIUS_M},${lat.toFixed(6)},${lng.toFixed(6)});out geom;`;
 
-  const promise = (async (): Promise<OsmNearbyBuilding[] | null> => {
+  const promise = (async (): Promise<OsmNearbyFetchResult> => {
+    const errors: string[] = [];
     for (let i = 0; i < OVERPASS_ENDPOINTS.length; i++) {
+      const endpoint = OVERPASS_ENDPOINTS[i];
+      const host = getShortEndpointHost(endpoint);
       try {
-        const data = await fetchFromEndpoint(OVERPASS_ENDPOINTS[i], query);
+        const data = await fetchFromEndpoint(endpoint, query);
+        if (!Array.isArray(data?.elements)) {
+          throw new Error('Format JSON tanpa elements');
+        }
         const parsed = parseOverpassBuildings(data, lat, lng);
-        sessionCache.set(key, parsed);
-        failedBackoffUntil.delete(key);
-        return parsed;
-      } catch {
-        // Try next mirror silently
+        sessionCache.set(key, { buildings: parsed, endpoint: host });
+        failedBackoff.delete(key);
+        return { ok: true, buildings: parsed, endpoint: host };
+      } catch (err) {
+        const reason =
+          err instanceof DOMException && err.name === 'AbortError'
+            ? 'timeout >10s'
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        errors.push(`${host}: ${reason}`);
       }
     }
-    failedBackoffUntil.set(key, Date.now() + RETRY_BACKOFF_MS);
-    return null;
+    const combinedError = errors.join(' | ');
+    failedBackoff.set(key, { until: Date.now() + RETRY_BACKOFF_MS, error: combinedError });
+    return { ok: false, error: combinedError };
   })().finally(() => {
     inFlightRequests.delete(key);
   });

@@ -869,6 +869,7 @@ export function WorldMap({
   const hillshadeDisabledForPerfRef = useRef(false);
   const lastTerrainExagRef = useRef<number | null>(null);
   const [nearbyOsmBuildings, setNearbyOsmBuildings] = useState<OsmNearbyBuilding[] | null>(null);
+  const [nearbyOsmDebug, setNearbyOsmDebug] = useState<string | null>(null);
   const savedBaseBuildingVisibilityRef = useRef<Map<string, 'visible' | 'none'>>(new Map());
   const lastLoggedNearbyCountRef = useRef<string | null>(null);
   const lastPushedNearbyWallsRef = useRef<OsmBuildingFeatureCollection | null>(null);
@@ -2103,13 +2104,22 @@ export function WorldMap({
   const nearbyHouseLat = house?.lat ?? null;
   const nearbyHouseLng = house?.lng ?? null;
   useEffect(() => {
-    if (!terrainEnabled || nearbyHouseLat === null || nearbyHouseLng === null) {
+    if (!terrainEnabled) return;
+    if (nearbyHouseLat === null || nearbyHouseLng === null) {
+      setNearbyOsmDebug('menunggu koordinat rumah...');
       return;
     }
     let cancelled = false;
-    void fetchOsmNearbyBuildings(nearbyHouseLat, nearbyHouseLng).then((list) => {
-      if (cancelled || !list) return;
-      setNearbyOsmBuildings(list);
+    setNearbyOsmDebug('memuat...');
+    void fetchOsmNearbyBuildings(nearbyHouseLat, nearbyHouseLng).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setNearbyOsmBuildings(result.buildings);
+        setNearbyOsmDebug(`OK: ${result.buildings.length} bangunan (${result.endpoint})`);
+      } else {
+        setNearbyOsmBuildings(null);
+        setNearbyOsmDebug(`GAGAL: ${result.error}`);
+      }
     });
     return () => {
       cancelled = true;
@@ -2130,10 +2140,22 @@ export function WorldMap({
     return buildMergedOsmBuildingGeoJson(nearbyOsmBuildings, excludeRings);
   }, [nearbyOsmBuildings, house, houseScene, otherHouseScenes]);
 
-  // Render merged pastel 3D OSM buildings & hide all base building layers when 3D Tanah is active
+  // Render merged pastel 3D OSM buildings & hide default building layers ONLY AFTER pastel layers are drawn
   useEffect(() => {
     const map = mapInstance;
     if (!map) return;
+
+    const restoreBaseBuildings = () => {
+      savedBaseBuildingVisibilityRef.current.forEach((origVis, layerId) => {
+        if (!map.getLayer(layerId)) return;
+        try {
+          map.setLayoutProperty(layerId, 'visibility', origVis);
+        } catch {
+          // ignore if style is reloading
+        }
+      });
+      savedBaseBuildingVisibilityRef.current.clear();
+    };
 
     const syncNearbyLayers = () => {
       if (!map.isStyleLoaded()) return;
@@ -2149,58 +2171,16 @@ export function WorldMap({
       const roofsData = isVisible && nearbyOsmMerged ? nearbyOsmMerged.roofs : emptyMultiFc;
       const visibility: 'visible' | 'none' = isVisible ? 'visible' : 'none';
 
-      // Hide/restore ALL default base building layers (layer id contains "building" or source-layer is "building")
-      const baseBuildingLayerIds = getAllBaseBuildingLayerIds(map);
-      if (isVisible) {
-        const hiddenIds: string[] = [];
-        for (let i = 0; i < baseBuildingLayerIds.length; i++) {
-          const layerId = baseBuildingLayerIds[i];
-          if (!savedBaseBuildingVisibilityRef.current.has(layerId)) {
-            try {
-              const cur = map.getLayoutProperty(layerId, 'visibility');
-              savedBaseBuildingVisibilityRef.current.set(
-                layerId,
-                cur === 'none' ? 'none' : 'visible',
-              );
-            } catch {
-              savedBaseBuildingVisibilityRef.current.set(layerId, 'visible');
-            }
-          }
-          try {
-            map.setLayoutProperty(layerId, 'visibility', 'none');
-            hiddenIds.push(layerId);
-          } catch {
-            // ignore if style is reloading
-          }
-        }
-        if (hiddenIds.length > 0 && house) {
-          const logKey = `${house.lat.toFixed(4)},${house.lng.toFixed(4)}:${nearbyOsmMerged?.buildingCount ?? 0}:hidden=${hiddenIds.join(',')}`;
-          if (lastLoggedNearbyCountRef.current !== logKey) {
-            lastLoggedNearbyCountRef.current = logKey;
-            console.info(
-              `[Terranoova OSM 3D] ${nearbyOsmMerged?.buildingCount ?? 0} bangunan pastel digambar (radius ${OSM_NEARBY_RADIUS_M}m); layer bawaan disembunyikan: ${hiddenIds.join(', ')}`,
-            );
-          }
-        }
-      } else {
-        savedBaseBuildingVisibilityRef.current.forEach((origVis, layerId) => {
-          if (!map.getLayer(layerId)) return;
-          try {
-            map.setLayoutProperty(layerId, 'visibility', origVis);
-          } catch {
-            // ignore if style is reloading
-          }
-        });
-        savedBaseBuildingVisibilityRef.current.clear();
-      }
-
       const beforeId =
         (map.getLayer(HOUSE_EXTRUSION_LAYER_ID) ? HOUSE_EXTRUSION_LAYER_ID : undefined) ||
         (map.getLayer(OTHER_EXTRUSION_LAYER_ID) ? OTHER_EXTRUSION_LAYER_ID : undefined) ||
         (map.getLayer('terranoova-city-life-3d') ? 'terranoova-city-life-3d' : undefined) ||
         findFirstSymbolLayerId(map);
 
+      let pastelDrawnSuccessfully = false;
+
       try {
+        // 1. Add/update pastel walls & roofs FIRST
         const existingWallsSrc = map.getSource(OSM_NEARBY_WALLS_SOURCE_ID) as
           | maplibregl.GeoJSONSource
           | undefined;
@@ -2273,8 +2253,51 @@ export function WorldMap({
         if (map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID)) {
           map.setLayoutProperty(OSM_NEARBY_ROOFS_LAYER_ID, 'visibility', visibility);
         }
+
+        pastelDrawnSuccessfully = Boolean(
+          isVisible &&
+            map.getLayer(OSM_NEARBY_WALLS_LAYER_ID) &&
+            map.getLayer(OSM_NEARBY_ROOFS_LAYER_ID),
+        );
       } catch {
-        // Keep 3D mode running safely without error if style is reloading
+        pastelDrawnSuccessfully = false;
+      }
+
+      // 2. Hide default base building layers ONLY AFTER pastel layers are confirmed drawn
+      if (pastelDrawnSuccessfully) {
+        const baseBuildingLayerIds = getAllBaseBuildingLayerIds(map);
+        const hiddenIds: string[] = [];
+        for (let i = 0; i < baseBuildingLayerIds.length; i++) {
+          const layerId = baseBuildingLayerIds[i];
+          if (!savedBaseBuildingVisibilityRef.current.has(layerId)) {
+            try {
+              const cur = map.getLayoutProperty(layerId, 'visibility');
+              savedBaseBuildingVisibilityRef.current.set(
+                layerId,
+                cur === 'none' ? 'none' : 'visible',
+              );
+            } catch {
+              savedBaseBuildingVisibilityRef.current.set(layerId, 'visible');
+            }
+          }
+          try {
+            map.setLayoutProperty(layerId, 'visibility', 'none');
+            hiddenIds.push(layerId);
+          } catch {
+            // ignore if style is reloading
+          }
+        }
+        if (hiddenIds.length > 0 && house) {
+          const logKey = `${house.lat.toFixed(4)},${house.lng.toFixed(4)}:${nearbyOsmMerged?.buildingCount ?? 0}:hidden=${hiddenIds.join(',')}`;
+          if (lastLoggedNearbyCountRef.current !== logKey) {
+            lastLoggedNearbyCountRef.current = logKey;
+            console.info(
+              `[Terranoova OSM 3D] ${nearbyOsmMerged?.buildingCount ?? 0} bangunan pastel digambar (radius ${OSM_NEARBY_RADIUS_M}m); layer bawaan disembunyikan: ${hiddenIds.join(', ')}`,
+            );
+          }
+        }
+      } else {
+        restoreBaseBuildings();
       }
     };
 
@@ -2524,6 +2547,22 @@ export function WorldMap({
           </button>
         )}
       </div>
+
+      {/* Temporary Overpass OSM debug badge when 3D Tanah is active */}
+      {terrainEnabled && nearbyOsmDebug && (
+        <div
+          aria-live="polite"
+          className={`fixed left-3 bottom-[calc(88px+env(safe-area-inset-bottom,0px))] z-20 max-w-[260px] px-2.5 py-1.5 rounded-xl text-[10px] font-bold leading-snug shadow-sm border pointer-events-none break-words ${
+            nearbyOsmDebug.startsWith('OK:')
+              ? 'bg-emerald-50/95 border-emerald-200 text-emerald-900'
+              : nearbyOsmDebug.startsWith('GAGAL:')
+                ? 'bg-rose-50/95 border-rose-200 text-rose-800'
+                : 'bg-white/95 border-slate-200 text-slate-700'
+          }`}
+        >
+          OSM 3D: {nearbyOsmDebug}
+        </div>
+      )}
 
       {/* Subtle loading veil while initial map style loads */}
       {isLoading && (
